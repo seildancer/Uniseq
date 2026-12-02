@@ -1560,19 +1560,35 @@ export default function App() {
     const canNavigateBack = selectionHistoryState.index > 0;
     const canNavigateForward = selectionHistoryState.index < selectionHistoryState.entries.length - 1;
     const hasSyncConflicts = syncConflicts.length > 0;
+    const progress = syncProgress?.operation === "sync" ? syncProgress : null;
+    const syncCount = progress?.total ? `${progress.current} / ${progress.total}` : null;
 
     return (
       <div className="window-controls" data-no-window-drag="true">
         {showWorkspaceControls ? (
           <>
             {workspace ? (
-              hasSyncConflicts ? (
+              foregroundSync || progress ? (
+                <span className="window-sync-status" role="status" title={progress?.detail}>
+                  {syncCount ? `Syncing ${syncCount}` : "Syncing…"}
+                </span>
+              ) : hasSyncConflicts ? (
                 <button
                   className="window-control-button window-control-button--sync-conflict"
                   type="button"
                   onClick={openSyncConflictsModal}
                 >
                   {syncConflicts.length === 1 ? "Conflict" : `${syncConflicts.length} conflicts`}
+                </button>
+              ) : startupSyncError ? (
+                <button
+                  className="window-control-button window-control-button--sync-conflict"
+                  type="button"
+                  title={startupSyncError}
+                  aria-label="Sync failed. Retry workspace sync"
+                  onClick={() => void handleSyncNow()}
+                >
+                  Retry sync
                 </button>
               ) : null
             ) : null}
@@ -3053,32 +3069,6 @@ export default function App() {
     );
   }
 
-  function renderWorkspaceSyncStatus(compact = false) {
-    const active = Boolean(foregroundSync);
-    if (!active && !startupSyncError) return null;
-    if (!active) {
-      return (
-        <div className={`sidebar-sync-status${compact ? " sidebar-sync-status--compact" : ""}`} title={startupSyncError}>
-          {!compact ? <span>Sync failed</span> : null}
-          <button type="button" onClick={() => void handleSyncNow()} aria-label="Retry workspace sync">
-            Retry
-          </button>
-        </div>
-      );
-    }
-    const progress = syncProgress?.operation === "sync" ? syncProgress : null;
-    const count = progress?.total ? `${progress.current} / ${progress.total}` : "";
-    return (
-      <div className={`sidebar-sync-status${compact ? " sidebar-sync-status--compact" : ""}`} role="status">
-        <div className="sidebar-sync-label">
-          <span>{compact ? "Syncing" : progress?.detail ?? "Preparing workspace sync"}</span>
-          {!compact && count ? <span>{count}</span> : null}
-        </div>
-        {!compact ? <progress value={count ? progress.current : undefined} max={progress?.total || 1} aria-label="Workspace sync" /> : null}
-      </div>
-    );
-  }
-
   async function renamePage(pageId, newTitle, onSuccess) {
     const trimmedTitle = newTitle.trim();
     if (!pageId || !trimmedTitle) return;
@@ -3809,6 +3799,7 @@ export default function App() {
         void finishSyncFile(payload, () => refreshSyncedFileRef.current(payload)).catch(console.error);
       }),
       listen("sync-background-finished", ({ payload }) => {
+        setSyncProgress((current) => (current?.operation === "sync" ? null : current));
         if (startupSyncRootRef.current === payload.root) {
           startupSyncRootRef.current = null;
           setForegroundSync((current) => (current === "startup" ? null : current));
@@ -4007,10 +3998,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (busyAction !== "open-remote" && !foregroundSync) {
-      setSyncProgress(null);
+    if (mode !== "workspace") {
+      setSyncProgress((current) => (current?.operation === "sync" ? null : current));
     }
-  }, [busyAction, foregroundSync]);
+  }, [mode]);
 
   // Notify the Rust sync loop of user activity so it can trigger a pull sooner.
   useEffect(() => {
@@ -4219,7 +4210,7 @@ export default function App() {
                 <button
                   className="topbar-menu-item"
                   type="button"
-                  disabled={Boolean(foregroundSync)}
+                  disabled={foregroundSync === "manual"}
                   onClick={() => {
                     handleSyncControlClick();
                     setMenuOpen(false);
@@ -4298,7 +4289,6 @@ export default function App() {
                 disabled: !sidebarCollapsed,
               })
             ) : null}
-            {isMobile && sidebarCollapsed ? renderWorkspaceSyncStatus(true) : null}
             <EditorBreadcrumb items={breadcrumbItems} />
             <div className="editor-panel-drag-region" />
           </div>
@@ -4376,8 +4366,7 @@ export default function App() {
                 }}
                 sidebarCollapsed={sidebarCollapsed}
                 sidebarChrome={sidebarChrome}
-                syncStatusContent={renderWorkspaceSyncStatus()}
-                sidebarCollapsedToggle={<>{renderSidebarToggleControl()}{renderWorkspaceSyncStatus(true)}</>}
+                sidebarCollapsedToggle={renderSidebarToggleControl()}
                 panelChrome={renderPanelChrome}
                 pageSidebarContent={
                   <div className="sidebar-section sidebar-section--pages">

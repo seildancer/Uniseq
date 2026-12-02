@@ -1144,44 +1144,6 @@ h2 {
   display: none;
 }
 
-.sidebar-sync-status {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-  padding: 5px 12px 9px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.sidebar-sync-label {
-  display: flex;
-  width: 100%;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.sidebar-sync-label span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-sync-label span + span {
-  flex-shrink: 0;
-}
-
-.sidebar-sync-status progress {
-  width: 100%;
-  height: 3px;
-  accent-color: var(--tag);
-}
-
-.sidebar-sync-status--compact {
-  padding: 0;
-}
-
 .sync-editor-status {
   display: block;
   color: var(--muted);
