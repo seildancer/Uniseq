@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import BlockEditor from "../BlockEditor";
-import { isDiaryStream, readStreamName } from "../utils/streamWorkspace.js";
+import DiaryPrivacyEditor from "./DiaryPrivacyEditor.jsx";
+import { isDiaryStream, readStreamName, selectionForPageId } from "../utils/streamWorkspace.js";
 
 function readPageLabel(page) {
   if (!page) {
@@ -18,9 +19,8 @@ export default function LinkedReferences({
   onNavigate,
   onReload,
   onNotice,
-  diaryBlurEnabled = true,
+  diaryPrivacy,
 }) {
-  const [focusedRefKey, setFocusedRefKey] = useState(null);
   const pagesById = useMemo(() => new Map(pages.map((page) => [page.page_id, page])), [pages]);
 
   const sourcePageSortTitle = (sourcePageId) => {
@@ -66,7 +66,8 @@ export default function LinkedReferences({
       <div className="linked-refs-list">
         {groupedEntries.map((group) => {
           const label = readPageLabel(pagesById.get(group.sourcePageId));
-          const isDiarySource = isDiaryStream(label.streamName);
+          const sourceStream = label.streamName ?? selectionForPageId(group.sourcePageId)?.streamName;
+          const isDiarySource = isDiaryStream(sourceStream);
 
           return (
             <section key={group.sourcePageId} className="linked-refs-source">
@@ -81,12 +82,12 @@ export default function LinkedReferences({
               </div>
               {group.entries.map((entry, entryIndex) => {
                 const refKey = `${entry.source_page_id}:${entryIndex}`;
-                const shouldBlurReference = diaryBlurEnabled && isDiarySource && focusedRefKey !== refKey;
-
                 return (
-                  <div
-                    className={`linked-ref-row${shouldBlurReference ? " linked-ref-row--privacy-blurred" : ""}`}
+                  <DiaryPrivacyEditor
+                    className="linked-ref-row"
                     key={refKey}
+                    privacy={diaryPrivacy}
+                    isDiary={isDiarySource}
                   >
                     <BlockEditor
                       editorKey={refKey}
@@ -95,16 +96,8 @@ export default function LinkedReferences({
                       onNavigate={onNavigate}
                       onReload={onReload}
                       onNotice={onNotice}
-                      onFocusChange={(focused) => {
-                        setFocusedRefKey((current) => {
-                          if (focused) {
-                            return refKey;
-                          }
-                          return current === refKey ? null : current;
-                        });
-                      }}
                     />
-                  </div>
+                  </DiaryPrivacyEditor>
                 );
               })}
             </section>

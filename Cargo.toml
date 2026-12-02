@@ -14,3 +14,7 @@ path = "src/lib.rs"
 
 [dependencies]
 notify = "8.2.0"
+
+# Keep PIN verification responsive in development builds.
+[profile.dev.package.ring]
+opt-level = 3

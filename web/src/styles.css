@@ -1715,29 +1715,194 @@ h2 {
 
 .stream-blur-toggle {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent 18%);
+  border: 0;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--panel) 84%, transparent 16%);
-  color: color-mix(in srgb, var(--muted) 88%, var(--ink) 12%);
+  background: transparent;
+  color: var(--muted);
   cursor: pointer;
-  display: inline-flex;
+}
+
+.stream-blur-toggle:hover,
+.stream-blur-toggle:focus-visible {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.diary-pin-control--sidebar {
+  --diary-pin-width: 7.5rem;
+  position: relative;
+  width: 30px;
+  flex: 0 0 auto;
+}
+
+.diary-pin-control--sidebar .stream-blur-toggle {
+  position: relative;
+  transition: transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1), color 120ms ease;
+}
+
+.diary-pin-control--sidebar:is(.diary-pin-control--open, .diary-pin-control--closing) {
+  z-index: 4;
+}
+
+.diary-pin-control--sidebar.diary-pin-control--open .stream-blur-toggle {
+  z-index: 2;
+  transform: translateX(calc(30px - var(--diary-pin-width)));
+  color: var(--ink);
+  background: transparent;
+}
+
+.diary-pin-form {
+  margin: 0;
+  padding: 4px 9px;
+  padding-inline-start: 30px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+.diary-pin-form--closing {
+  pointer-events: none;
+  animation: diary-pin-leave 140ms ease-out both;
+}
+
+@keyframes diary-pin-leave {
+  to { opacity: 0; }
+}
+
+.diary-pin-control--sidebar .diary-pin-form {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  z-index: 1;
+  width: var(--diary-pin-width);
+}
+
+.diary-pin-form-lock {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  pointer-events: none;
+}
+
+.diary-pin-field {
+  position: relative;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  min-height: 20px;
 }
 
-.stream-blur-toggle:hover {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line) 72%);
-  color: color-mix(in srgb, var(--accent) 58%, var(--muted) 42%);
+.diary-pin-field input {
+  font: inherit;
+  font-size: 16px;
 }
 
-.stream-blur-toggle--active {
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel) 88%);
-  border-color: color-mix(in srgb, var(--accent) 24%, var(--line) 76%);
-  color: color-mix(in srgb, var(--accent) 54%, var(--ink) 46%);
+.diary-pin-field input::-ms-reveal {
+  display: none;
+}
+
+.diary-pin-field:not(.diary-pin-field--legacy) input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+}
+
+.diary-pin-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: center;
+  width: 100%;
+  gap: 7px;
+  pointer-events: none;
+}
+
+.diary-pin-slots span {
+  display: grid;
+  place-items: center;
+  height: 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--muted) 68%, var(--line));
+}
+
+.diary-pin-slots [data-filled]::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.diary-pin-field:focus-within .diary-pin-slots [data-next] {
+  border-bottom: 2px solid var(--accent);
+}
+
+.diary-pin-form[aria-busy="true"] .diary-pin-slots {
+  opacity: 0.55;
+}
+
+.diary-pin-field--legacy input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--muted);
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+}
+
+.diary-pin-field--legacy input:focus {
+  border-color: var(--accent);
+}
+
+.diary-pin-status {
+  padding-block-start: 3px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.25;
+  text-wrap: pretty;
+}
+
+.diary-pin-form[data-invalid] .diary-pin-status {
+  color: var(--warn);
+}
+
+.diary-pin-form[data-invalid] .diary-pin-field:focus-within .diary-pin-slots [data-next] {
+  border-color: var(--warn);
+}
+
+.diary-pin-reset {
+  display: grid;
+  gap: 12px;
+}
+
+.diary-pin-reset .diary-pin-form {
+  width: min(100%, 11rem);
+  padding-inline: 9px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diary-pin-control--sidebar .stream-blur-toggle {
+    transition: none;
+  }
+
+  .diary-pin-form--closing {
+    display: none;
+  }
 }
 
 .stream-list-btn:hover {
@@ -1872,13 +2037,11 @@ h2 {
   cursor: text;
 }
 
-.stream-editor-pane--privacy-blurred .milkdown-editor [data-milkdown-root] {
-  filter: blur(6px);
-  opacity: 0.72;
-  transition:
-    filter 180ms ease,
-    opacity 180ms ease;
-  user-select: none;
+.stream-editor-pane .diary-editor-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .stream-editor-pane .milkdown-editor {
@@ -2556,6 +2719,11 @@ h2 {
   padding: 0;
 }
 
+.linked-ref-row--privacy-blurred {
+  position: relative;
+}
+
+.stream-editor-pane--privacy-blurred .milkdown-editor [data-milkdown-root],
 .linked-ref-row--privacy-blurred .milkdown-editor [data-milkdown-root] {
   filter: blur(6px);
   opacity: 0.72;
@@ -2563,6 +2731,87 @@ h2 {
     filter 180ms ease,
     opacity 180ms ease;
   user-select: none;
+}
+
+.diary-editor-unlock {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.diary-pin-control--entry {
+  position: absolute;
+  inset: 0;
+}
+
+.diary-pin-control--entry:is(.diary-pin-control--open, .diary-pin-control--closing) {
+  z-index: 3;
+}
+
+.diary-pin-control--entry .diary-pin-form {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  transform: translateY(-50%);
+  width: min(100%, 7.5rem);
+  box-shadow: var(--shadow);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .diary-pin-control--entry .diary-pin-form {
+    animation: diary-pin-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+  }
+
+  .diary-pin-control--entry .diary-pin-form--closing {
+    animation: diary-pin-entry-leave 140ms ease-out both;
+  }
+
+  @supports (transition-behavior: allow-discrete) {
+    .diary-pin-control--entry .diary-pin-form {
+      animation: none;
+      transition: opacity 180ms ease-out, transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1);
+    }
+
+    .diary-pin-control--entry .diary-pin-form--closing {
+      opacity: 0;
+      transform: translateY(calc(-50% + 5px));
+      transition-duration: 140ms;
+    }
+
+    @starting-style {
+      .diary-pin-control--entry .diary-pin-form {
+        opacity: 0;
+        transform: translateY(calc(-50% + 5px));
+      }
+    }
+  }
+}
+
+@keyframes diary-pin-enter {
+  from {
+    opacity: 0;
+    transform: translateY(calc(-50% + 5px));
+  }
+}
+
+@keyframes diary-pin-entry-leave {
+  to {
+    opacity: 0;
+    transform: translateY(calc(-50% + 5px));
+  }
+}
+
+.stream-dual-wrap--mobile .stream-day-entry:not(.stream-day-entry--focused) .stream-dual-pane--dual .stream-dual-panel:has(.diary-pin-control--open, .diary-pin-control--closing) {
+  overflow: clip visible;
+}
+
+.diary-editor-unlock:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .block-row {
