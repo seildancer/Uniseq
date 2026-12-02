@@ -11,6 +11,7 @@ function BackedStreamEditor({
   pages,
   onNavigate,
   onConflict,
+  onSyncReload,
   onPersisted,
   focusEditorRef,
   onFocusChange,
@@ -33,6 +34,7 @@ function BackedStreamEditor({
   return (
     <MilkdownMarkdownEditor
       documentKey={pageId}
+      onSyncReload={onSyncReload}
       text={text}
       pages={pages}
       onNavigate={onNavigate}
@@ -67,6 +69,7 @@ export default function StreamSingleEditor({
     backedText,
     loading,
     handleConflictReload,
+    handleSyncReload,
     handlePersisted,
   } = useStreamDocumentState({
     streamName,
@@ -104,6 +107,7 @@ export default function StreamSingleEditor({
       pages={pages}
       onNavigate={onNavigate}
       onConflict={handleConflictReload}
+      onSyncReload={handleSyncReload}
       onPersisted={() => {
         if (createdRefreshSentRef.current) {
           return;

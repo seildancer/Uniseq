@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { WorkspaceContext } from "./WorkspaceContext.js";
 import Editor from "./Editor.jsx";
 import EditorBreadcrumb, { breadcrumbItemsForPageId } from "./components/EditorBreadcrumb.jsx";
@@ -42,6 +42,7 @@ import { platform } from "@tauri-apps/plugin-os";
 import { useMobileKeyboard, useMobileKeyboardForced } from "./hooks/useMobileKeyboard.js";
 import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
 import { coerceSyncProgress } from "./utils/syncProgress.js";
+import { finishSyncFile, isSyncFileLocked, prepareSyncFile } from "./utils/syncFileLock.js";
 import { resolveRemoteWorkspaceSelection, retainRemoteWorkspaceSelection } from "./utils/remoteWorkspace.js";
 import { attachTouchDragListeners, startLongPressTouchDrag } from "./utils/touchDrag.js";
 
@@ -907,6 +908,11 @@ export default function App() {
   const [remoteOpenTab, setRemoteOpenTab] = useState("uniseq");
   const [syncStatus, setSyncStatus] = useState(null);
   const [syncProgress, setSyncProgress] = useState(null);
+  const [foregroundSync, setForegroundSync] = useState(null);
+  const [startupSyncError, setStartupSyncError] = useState(null);
+  const manualSyncRunningRef = useRef(false);
+  const syncFileListenersReadyRef = useRef(Promise.resolve());
+  const refreshSyncedFileRef = useRef(null);
   const [syncConflictDetail, setSyncConflictDetail] = useState(null);
   const [expandedPageIds, setExpandedPageIds] = useState({});
   const [menuOpen, setMenuOpen] = useState(false);
@@ -921,7 +927,7 @@ export default function App() {
   const [moveTarget, setMoveTarget] = useState("");
   const [dragState, setDragState] = useState(null);
   const [windowIsMaximized, setWindowIsMaximized] = useState(false);
-  const startupSyncOverlayStateRef = useRef("idle");
+  const startupSyncRootRef = useRef(null);
   const [showDesktopWindowControls] = useState(() => {
     try {
       const p = platform();
@@ -1076,7 +1082,7 @@ export default function App() {
       let index = 0;
 
       current.entries.forEach((entry, entryIndex) => {
-        const nextEntry = transformSelection(entry, entryIndex);
+        const nextEntry = transformSelection(entry, entryIndex, current.index);
         if (!nextEntry) {
           return;
         }
@@ -1554,16 +1560,13 @@ export default function App() {
     const canNavigateBack = selectionHistoryState.index > 0;
     const canNavigateForward = selectionHistoryState.index < selectionHistoryState.entries.length - 1;
     const hasSyncConflicts = syncConflicts.length > 0;
-    const isSyncing = busyAction === "sync" || syncStatus?.kind === "syncing";
 
     return (
       <div className="window-controls" data-no-window-drag="true">
         {showWorkspaceControls ? (
           <>
             {workspace ? (
-              isSyncing ? (
-                <span className="window-sync-status">Syncing...</span>
-              ) : hasSyncConflicts ? (
+              hasSyncConflicts ? (
                 <button
                   className="window-control-button window-control-button--sync-conflict"
                   type="button"
@@ -1671,7 +1674,7 @@ export default function App() {
 
   const loadPageContentSeqRef = useRef(0);
 
-  async function loadPageContent(pageId) {
+  async function loadPageContent(pageId, commit = (update) => update()) {
     if (!pageId) {
       setSelectedPageText("");
       setSelectedPageRevision(null);
@@ -1682,22 +1685,24 @@ export default function App() {
     const seq = ++loadPageContentSeqRef.current;
     const { text, revision } = await invoke("page_content", { pageId });
     if (seq === loadPageContentSeqRef.current) {
-      const snapshotChanged = (
-        loadedPageIdRef.current !== pageId
-        || selectedPageTextRef.current !== text
-        || !sameRevision(selectedPageRevisionRef.current, revision)
-      );
-      if (snapshotChanged) {
-        setSelectedPageText(text);
-        setSelectedPageRevision(revision);
-      }
-      setLoadedPageId(pageId);
+      commit(() => {
+        const snapshotChanged = (
+          loadedPageIdRef.current !== pageId
+          || selectedPageTextRef.current !== text
+          || !sameRevision(selectedPageRevisionRef.current, revision)
+        );
+        if (snapshotChanged) {
+          setSelectedPageText(text);
+          setSelectedPageRevision(revision);
+        }
+        setLoadedPageId(pageId);
+      });
     }
   }
 
   const loadLinkedRefsSeqRef = useRef(0);
 
-  async function loadPageLinkedRefs(pageId) {
+  async function loadPageLinkedRefs(pageId, commit = (update) => update()) {
     if (!pageId) {
       setLinkedRefs([]);
       return;
@@ -1706,9 +1711,41 @@ export default function App() {
     const seq = ++loadLinkedRefsSeqRef.current;
     const refs = await invoke("page_linked_refs", { pageId });
     if (seq === loadLinkedRefsSeqRef.current) {
-      setLinkedRefs(refs);
+      commit(() => setLinkedRefs(refs));
     }
   }
+
+  refreshSyncedFileRef.current = async ({ root, page_id: pageId }) => {
+    if (workspace?.root_path.replaceAll("\\", "/") !== root) return;
+    const currentPageId = loadedPageIdRef.current;
+    if (!currentPageId) return;
+    if (currentPageId === pageId) {
+      try {
+        await loadPageContent(pageId, flushSync);
+      } catch (error) {
+        if (error?.code !== "missing_page") throw error;
+        if (loadedPageIdRef.current === pageId) {
+          flushSync(() => {
+            transformSelectionHistory(
+              (entry, index, currentIndex) => index === currentIndex
+                ? defaultStreamSelection()
+                : removePageSelectionEntry(entry, pageId),
+              defaultStreamSelection(),
+            );
+            setSelectedPageText("");
+            setSelectedPageRevision(null);
+            setLinkedRefs([]);
+            setLoadedPageId(null);
+            showNotice("The page was deleted during sync.", "synced_page_removed");
+          });
+        }
+        return;
+      }
+    }
+    if (loadedPageIdRef.current === currentPageId && (
+      currentPageId === pageId || linkedRefs.some((entry) => entry.source_page_id === pageId)
+    )) await loadPageLinkedRefs(currentPageId, flushSync);
+  };
 
   function showNotice(message, code = "linked_refs_notice") {
     setNotice({
@@ -1738,7 +1775,7 @@ export default function App() {
     }
   }
 
-  async function openWorkspaceRoot(rootPath, { showStartupSyncOverlay = false } = {}) {
+  async function openWorkspaceRoot(rootPath, { showStartupSyncStatus = false } = {}) {
     const openedWorkspace = await invoke("open_workspace", { rootPath });
     setWorkspace(openedWorkspace);
     resetSelectionHistory(defaultStreamSelection());
@@ -1753,11 +1790,11 @@ export default function App() {
       setSyncStatus(null);
       return null;
     });
-    if (showStartupSyncOverlay) {
-      if (status?.enabled && startupSyncOverlayStateRef.current === "awaiting_status") {
-        setBusyAction("startup-sync");
+    if (showStartupSyncStatus) {
+      if (status?.enabled && startupSyncRootRef.current) {
+        setForegroundSync("startup");
       } else {
-        startupSyncOverlayStateRef.current = "idle";
+        startupSyncRootRef.current = null;
       }
     }
     setMode("workspace");
@@ -2398,8 +2435,10 @@ export default function App() {
   }
 
   async function handleSyncNow() {
+    if (manualSyncRunningRef.current) return null;
+    manualSyncRunningRef.current = true;
     console.info("[uniseq-debug] handleSyncNow start");
-    setBusyAction("sync");
+    setForegroundSync("manual");
     setSyncProgress({
       operation: "sync",
       phase: "listing",
@@ -2409,31 +2448,26 @@ export default function App() {
       detail: "Preparing workspace sync",
     });
     setActionError(null);
+    setStartupSyncError(null);
     try {
       setSyncStatus((current) => current ? { ...current, kind: "syncing" } : current);
       const summary = await invoke("sync_now");
       console.info("[uniseq-debug] handleSyncNow completed invoke", summary);
       setSyncStatus(summary.status);
-      if (summary.pulled > 0 || summary.deleted_local > 0) {
-        await loadWorkspaceLists().catch(() => { });
-        if (loadedPageId) {
-          await loadPageContent(loadedPageId).catch(() => { });
-          await loadPageLinkedRefs(loadedPageId).catch(() => { });
-        }
-      }
       if (summary.conflicts?.length > 0) {
         openSyncConflictsModal();
       }
       return summary;
     } catch (error) {
       console.error("[uniseq-debug] handleSyncNow failed", error);
-      setActionError(normalizeError(error));
+      setStartupSyncError(formatError(normalizeError(error)));
       await loadSyncStatus().catch(() => { });
       return null;
     } finally {
       console.info("[uniseq-debug] handleSyncNow cleanup");
       setSyncProgress(null);
-      setBusyAction("");
+      manualSyncRunningRef.current = false;
+      setForegroundSync((current) => (current === "manual" ? null : current));
     }
   }
 
@@ -2975,14 +3009,8 @@ export default function App() {
   }
 
   function renderSyncProgressOverlay() {
-    const activeOperation = busyAction === "open-remote"
-      ? "initial_pull"
-      : busyAction === "sync" || busyAction === "startup-sync"
-        ? "sync"
-        : "";
-    if (!activeOperation) {
-      return null;
-    }
+    if (busyAction !== "open-remote") return null;
+    const activeOperation = "initial_pull";
 
     const progress = syncProgress?.operation === activeOperation ? syncProgress : null;
     console.info("[uniseq-debug] renderSyncProgressOverlay", {
@@ -3021,6 +3049,32 @@ export default function App() {
             </div>
           ) : null}
         </div>
+      </div>
+    );
+  }
+
+  function renderWorkspaceSyncStatus(compact = false) {
+    const active = Boolean(foregroundSync);
+    if (!active && !startupSyncError) return null;
+    if (!active) {
+      return (
+        <div className={`sidebar-sync-status${compact ? " sidebar-sync-status--compact" : ""}`} title={startupSyncError}>
+          {!compact ? <span>Sync failed</span> : null}
+          <button type="button" onClick={() => void handleSyncNow()} aria-label="Retry workspace sync">
+            Retry
+          </button>
+        </div>
+      );
+    }
+    const progress = syncProgress?.operation === "sync" ? syncProgress : null;
+    const count = progress?.total ? `${progress.current} / ${progress.total}` : "";
+    return (
+      <div className={`sidebar-sync-status${compact ? " sidebar-sync-status--compact" : ""}`} role="status">
+        <div className="sidebar-sync-label">
+          <span>{compact ? "Syncing" : progress?.detail ?? "Preparing workspace sync"}</span>
+          {!compact && count ? <span>{count}</span> : null}
+        </div>
+        {!compact ? <progress value={count ? progress.current : undefined} max={progress?.total || 1} aria-label="Workspace sync" /> : null}
       </div>
     );
   }
@@ -3744,6 +3798,34 @@ export default function App() {
 
 
   useEffect(() => {
+    const subscriptions = [
+      listen("sync-file-prepare", ({ payload }) => {
+        void (async () => {
+          const ready = await prepareSyncFile(payload).catch(() => false);
+          await invoke("acknowledge_sync_file", { id: payload.id, ready });
+        })().catch(console.error);
+      }),
+      listen("sync-file-finished", ({ payload }) => {
+        void finishSyncFile(payload, () => refreshSyncedFileRef.current(payload)).catch(console.error);
+      }),
+      listen("sync-background-finished", ({ payload }) => {
+        if (startupSyncRootRef.current === payload.root) {
+          startupSyncRootRef.current = null;
+          setForegroundSync((current) => (current === "startup" ? null : current));
+          setStartupSyncError(payload.error);
+        } else if (!payload.error) {
+          setStartupSyncError(null);
+        }
+      }),
+    ];
+    syncFileListenersReadyRef.current = Promise.all(subscriptions);
+    void syncFileListenersReadyRef.current.catch(console.error);
+    return () => {
+      for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten(), () => {});
+    };
+  }, []);
+
+  useEffect(() => {
     isBootEffectMountedRef.current = true;
 
     async function boot() {
@@ -3756,6 +3838,7 @@ export default function App() {
       setStartupError(null);
 
         try {
+          await syncFileListenersReadyRef.current;
           const lastWorkspacePath = await invoke("get_last_workspace_path");
           if (!lastWorkspacePath) {
             if (isBootEffectMountedRef.current) {
@@ -3764,10 +3847,11 @@ export default function App() {
             return;
           }
 
-          startupSyncOverlayStateRef.current = "awaiting_status";
-          await openWorkspaceRoot(lastWorkspacePath, { showStartupSyncOverlay: true });
+          await syncFileListenersReadyRef.current;
+          startupSyncRootRef.current = lastWorkspacePath.replaceAll("\\", "/");
+          await openWorkspaceRoot(lastWorkspacePath, { showStartupSyncStatus: true });
         } catch (error) {
-          startupSyncOverlayStateRef.current = "idle";
+          startupSyncRootRef.current = null;
           await invoke("clear_last_workspace_path").catch(() => undefined);
 
           if (isBootEffectMountedRef.current) {
@@ -3858,7 +3942,8 @@ export default function App() {
           }
         } else if (event.type === "pages_changed") {
           await loadWorkspaceLists().catch(() => { });
-          if (loadedPageId && event.page_ids.includes(loadedPageId)) {
+          if (loadedPageId && event.page_ids.includes(loadedPageId)
+            && !isSyncFileLocked(workspace.root_path, loadedPageId)) {
             await loadPageContent(loadedPageId).catch(() => { });
           }
           if (
@@ -3870,15 +3955,19 @@ export default function App() {
           }
         } else if (event.type === "page_removed") {
           await loadWorkspaceLists().catch(() => { });
-          transformSelectionHistory(
-            (entry) => removePageSelectionEntry(entry, event.page_id),
-            { kind: "page", pageId: "" },
-          );
+          const syncedRemoval = event.page_id === loadedPageIdRef.current
+            && isSyncFileLocked(workspace.root_path, event.page_id);
+          transformSelectionHistory((entry, index, currentIndex) =>
+            syncedRemoval && index === currentIndex
+              ? defaultStreamSelection()
+              : removePageSelectionEntry(entry, event.page_id),
+          syncedRemoval ? defaultStreamSelection() : { kind: "page", pageId: "" });
           if (event.page_id === loadedPageId) {
             setSelectedPageText("");
             setSelectedPageRevision(null);
             setLinkedRefs([]);
             setLoadedPageId(null);
+            if (syncedRemoval) showNotice("The page was deleted during sync.", "synced_page_removed");
           }
           if (linkedRefs.some((entry) => entry.source_page_id === event.page_id)) {
             await loadPageLinkedRefs(loadedPageId).catch(() => { });
@@ -3895,13 +3984,6 @@ export default function App() {
     let unlisten;
     listen("sync-status", (event) => {
       setSyncStatus(event.payload);
-      if (
-        startupSyncOverlayStateRef.current === "awaiting_status"
-        && event.payload?.background_loop_running
-      ) {
-        startupSyncOverlayStateRef.current = "idle";
-        setBusyAction((current) => (current === "startup-sync" ? "" : current));
-      }
     }).then((fn) => { unlisten = fn; });
     return () => { unlisten?.(); };
   }, []);
@@ -3925,10 +4007,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (busyAction !== "open-remote" && busyAction !== "sync" && busyAction !== "startup-sync") {
+    if (busyAction !== "open-remote" && !foregroundSync) {
       setSyncProgress(null);
     }
-  }, [busyAction]);
+  }, [busyAction, foregroundSync]);
 
   // Notify the Rust sync loop of user activity so it can trigger a pull sooner.
   useEffect(() => {
@@ -4137,7 +4219,7 @@ export default function App() {
                 <button
                   className="topbar-menu-item"
                   type="button"
-                  disabled={busyAction === "sync"}
+                  disabled={Boolean(foregroundSync)}
                   onClick={() => {
                     handleSyncControlClick();
                     setMenuOpen(false);
@@ -4216,6 +4298,7 @@ export default function App() {
                 disabled: !sidebarCollapsed,
               })
             ) : null}
+            {isMobile && sidebarCollapsed ? renderWorkspaceSyncStatus(true) : null}
             <EditorBreadcrumb items={breadcrumbItems} />
             <div className="editor-panel-drag-region" />
           </div>
@@ -4293,7 +4376,8 @@ export default function App() {
                 }}
                 sidebarCollapsed={sidebarCollapsed}
                 sidebarChrome={sidebarChrome}
-                sidebarCollapsedToggle={renderSidebarToggleControl()}
+                syncStatusContent={renderWorkspaceSyncStatus()}
+                sidebarCollapsedToggle={<>{renderSidebarToggleControl()}{renderWorkspaceSyncStatus(true)}</>}
                 panelChrome={renderPanelChrome}
                 pageSidebarContent={
                   <div className="sidebar-section sidebar-section--pages">
@@ -4803,15 +4887,19 @@ export default function App() {
                                     disabled={busyAction === "resolve-sync"}
                                     onClick={() => void resolveSyncConflict(syncConflictDetail.path, "use_remote")}
                                   >
-                                    Use remote
+                                    {syncConflictDetail.remote_version == null ? "Delete local file" : "Use remote"}
                                   </button>
                                 </div>
                               </div>
-                              <SyncConflictComparison
-                                key={syncConflictDetail.path}
-                                local={syncConflictDetail.local_content}
-                                remote={syncConflictDetail.remote_content}
-                              />
+                              {syncConflictDetail.remote_version == null ? (
+                                <p className="modal-hint">The remote file was deleted. Keep your local changes or delete this file here too.</p>
+                              ) : (
+                                <SyncConflictComparison
+                                  key={syncConflictDetail.path}
+                                  local={syncConflictDetail.local_content}
+                                  remote={syncConflictDetail.remote_content}
+                                />
+                              )}
                             </div>
                           ) : null}
                         </div>

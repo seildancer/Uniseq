@@ -1,5 +1,5 @@
-import { useContext, useEffect, useRef } from "react";
-import { Editor, rootCtx, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, prosePluginsCtx, remarkPluginsCtx, remarkStringifyOptionsCtx } from "@milkdown/core";
+import { useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { Editor, rootCtx, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, prosePluginsCtx, remarkPluginsCtx, remarkStringifyOptionsCtx, serializerCtx } from "@milkdown/core";
 import { commonmark } from "@milkdown/preset-commonmark";
 import { gfm } from "@milkdown/preset-gfm";
 import { history } from "@milkdown/plugin-history";
@@ -18,9 +18,14 @@ import taskListClickPlugin from "../plugins/taskListClickPlugin";
 import AutocompleteEditor from "./Autocomplete";
 import { WorkspaceContext } from "../WorkspaceContext.js";
 import { toEditorMarkdown } from "../utils/imageMarkdown.js";
+import { useSyncEditorPersistence } from "../hooks/useSyncEditorPersistence";
+import { isSyncFileLocked, subscribeToSyncFileLocks } from "../utils/syncFileLock";
+import { isExternalEditorDocument } from "../hooks/applyExternalEditorText";
 
 function MilkdownMarkdownEditorInner({
   documentKey,
+  syncPageId,
+  editorInput,
   text,
   pages,
   onNavigate,
@@ -31,6 +36,11 @@ function MilkdownMarkdownEditorInner({
   onFocusChange,
 }) {
   const workspaceRoot = useContext(WorkspaceContext);
+  const editable = () => !isSyncFileLocked(workspaceRoot, syncPageId);
+  const editableRef = useRef(editable);
+  editableRef.current = editable;
+  const isEditable = useSyncExternalStore(subscribeToSyncFileLocks, editable);
+  const reportedDocument = useRef(null);
   const navigateRef = useRef(onNavigate);
   const pagesRef = useRef(pages);
   navigateRef.current = onNavigate;
@@ -41,13 +51,25 @@ function MilkdownMarkdownEditorInner({
     resetBlockHighlightFocus();
   }, [documentKey]);
 
+  function takeDraft(ctx, doc) {
+    if (reportedDocument.current === doc) return;
+    reportedDocument.current = doc;
+    if (!isExternalEditorDocument(doc)) {
+      return ctx.get(serializerCtx)(doc);
+    }
+  }
+
   const { get } = useEditor((root) =>
     Editor.make()
       .config((ctx) => {
         ctx.set(rootCtx, root);
         ctx.set(defaultValueCtx, toEditorMarkdown(text, workspaceRoot));
         ctx.update(remarkStringifyOptionsCtx, (opts) => ({ ...opts, bullet: "-" }));
-        ctx.update(editorViewOptionsCtx, (opts) => ({ ...opts, attributes: { spellcheck: "false" } }));
+        ctx.update(editorViewOptionsCtx, (opts) => ({
+          ...opts,
+          editable: () => editableRef.current(),
+          attributes: { spellcheck: "false" },
+        }));
 
         ctx.update(remarkPluginsCtx, (plugins) => [...plugins, breaks]);
         ctx.update(prosePluginsCtx, (plugins) => [
@@ -58,9 +80,12 @@ function MilkdownMarkdownEditorInner({
           ...plugins,
           createWikilinkPlugin(navigateRef, pagesRef),
         ]);
-        ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => {
-          onMarkdownUpdatedRef.current?.(markdown);
-        });
+        ctx.get(listenerCtx)
+          .mounted((ctx) => { reportedDocument.current = ctx.get(editorViewCtx).state.doc; })
+          .updated((ctx, doc) => {
+            const draft = takeDraft(ctx, doc);
+            if (draft !== undefined) onMarkdownUpdatedRef.current?.(draft);
+          });
       })
       .use(commonmark)
       .use(gfm)
@@ -70,9 +95,21 @@ function MilkdownMarkdownEditorInner({
       .use(imageResizePlugin)
   );
 
+  editorInput.current = {
+    isComposing: () => get()?.action((ctx) => ctx.get(editorViewCtx).composing),
+    capture: () => get()?.action((ctx) => takeDraft(ctx, ctx.get(editorViewCtx).state.doc)),
+  };
+
   if (editorGetRef) {
     editorGetRef.current = get;
   }
+
+  useLayoutEffect(() => subscribeToSyncFileLocks(() => {
+    const editor = get();
+    if (editor) {
+      editor.action((ctx) => ctx.get(editorViewCtx).setProps({ editable: editableRef.current }));
+    }
+  }), [get]);
 
   useEffect(() => {
     if (!focusEditorRef) {
@@ -125,6 +162,7 @@ function MilkdownMarkdownEditorInner({
 
   return (
     <AutocompleteEditor get={get} pages={pages} className={className} onFocusChange={onFocusChange}>
+      {!isEditable ? <span className="sync-editor-status" role="status">Syncing · Read-only</span> : null}
       <Milkdown />
     </AutocompleteEditor>
   );
@@ -132,6 +170,8 @@ function MilkdownMarkdownEditorInner({
 
 export default function MilkdownMarkdownEditor({
   documentKey,
+  syncPageId = documentKey,
+  onSyncReload,
   text,
   pages,
   onNavigate,
@@ -142,14 +182,16 @@ export default function MilkdownMarkdownEditor({
   focusEditorRef = null,
   onFocusChange = null,
 }) {
-  useEffect(() => {
-    return () => { flushRef.current?.(); };
-  }, [flushRef]);
+  const workspaceRoot = useContext(WorkspaceContext);
+  const editorInput = useRef(null);
+  useSyncEditorPersistence(workspaceRoot, syncPageId, flushRef, editorInput, onSyncReload);
 
   return (
     <MilkdownProvider>
       <MilkdownMarkdownEditorInner
         documentKey={documentKey}
+        syncPageId={syncPageId}
+        editorInput={editorInput}
         text={text}
         pages={pages}
         onNavigate={onNavigate}

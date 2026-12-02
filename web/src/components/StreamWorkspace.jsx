@@ -30,6 +30,7 @@ export default function StreamWorkspace({
   onSidebarWidthChange,
   sidebarCollapsed,
   sidebarChrome,
+  syncStatusContent,
   sidebarCollapsedToggle,
   pageSidebarContent,
   fallbackEditor,
@@ -410,6 +411,7 @@ export default function StreamWorkspace({
       >
         <div className="workspace-sidebar-surface">
           {sidebarChrome}
+          {syncStatusContent}
           <div className="sidebar-content">
             <div className="sidebar-section sidebar-section--streams">
               <div className="section-heading">

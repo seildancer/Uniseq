@@ -80,6 +80,7 @@ class ImageResizeView {
   }
 
   _commitSize(w, h) {
+    if (!this.view.editable) return;
     const pos = this.getPos();
     if (pos === undefined) return;
     const node = this.view.state.doc.nodeAt(pos);

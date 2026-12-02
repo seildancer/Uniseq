@@ -1,5 +1,12 @@
 import { replaceAll } from "@milkdown/utils";
+import { editorViewCtx } from "@milkdown/core";
 import { toEditorMarkdown } from "../utils/imageMarkdown";
+
+const externalDocuments = new WeakSet();
+
+export function isExternalEditorDocument(doc) {
+  return externalDocuments.has(doc);
+}
 
 export function applyExternalEditorText({
   initializedRef,
@@ -24,6 +31,7 @@ export function applyExternalEditorText({
   suppressWriteRef.current = true;
   latestTextRef.current = nextText;
   editor.action(replaceAll(toEditorMarkdown(nextText, workspaceRoot)));
+  editor.action((ctx) => externalDocuments.add(ctx.get(editorViewCtx).state.doc));
   clearPendingWrite?.();
   setTimeout(() => {
     suppressWriteRef.current = false;

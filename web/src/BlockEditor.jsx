@@ -34,6 +34,7 @@ export default function BlockEditor({
     <div className="linked-ref-mini-editor">
       <MilkdownMarkdownEditor
         documentKey={editorKey}
+        syncPageId={entry.source_page_id}
         text={entry.block.markdown}
         pages={pages}
         onNavigate={onNavigate}

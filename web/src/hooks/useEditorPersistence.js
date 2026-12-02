@@ -1,9 +1,10 @@
-import { useContext, useEffect, useRef } from "react";
+import { useContext, useLayoutEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { cleanEditorMarkdownForPersistence } from "../utils/stripBreak";
 import { toStoredMarkdown } from "../utils/imageMarkdown";
 import { WorkspaceContext } from "../WorkspaceContext.js";
 import { applyExternalEditorText } from "./applyExternalEditorText";
+import { isSyncFileLocked } from "../utils/syncFileLock";
 
 const WRITE_DEBOUNCE_MS = 300;
 
@@ -32,23 +33,15 @@ export function useEditorPersistence({
   const isFocusedRef = useRef(isFocused);
   isFocusedRef.current = isFocused;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (isSyncFileLocked(workspaceRoot, pageId)
+      && latestTextRef.current !== persistedTextRef.current
+      && latestTextRef.current !== text) return;
     revisionRef.current = revision;
     persistedTextRef.current = text;
   }, [text, revision]);
 
-  async function persist(cleanedText) {
-    if (cleanedText === persistedTextRef.current) {
-      return false;
-    }
-
-    if (persistPromiseRef.current) {
-      await persistPromiseRef.current;
-      if (cleanedText === persistedTextRef.current) {
-        return false;
-      }
-    }
-
+  function persist(cleanedText, reportConflict) {
     const persistPromise = (async () => {
       try {
         const updated = await invoke("write_page_content", {
@@ -66,7 +59,7 @@ export function useEditorPersistence({
         return true;
       } catch (error) {
         if (error?.code === "structural_conflict") {
-          await onConflict?.(error);
+          if (reportConflict) await onConflict?.(error);
           return false;
         }
         console.error(error);
@@ -80,16 +73,23 @@ export function useEditorPersistence({
     return persistPromise;
   }
 
-  useEffect(() => {
-    flushRef.current = async () => {
+  useLayoutEffect(() => {
+    flushRef.current = async (draft) => {
       clearTimeout(debounceRef.current);
-      const cleaned = cleanEditorMarkdownForPersistence(toStoredMarkdown(latestTextRef.current));
-      return persist(cleaned);
+      if (draft !== undefined) {
+        latestTextRef.current = cleanEditorMarkdownForPersistence(toStoredMarkdown(draft));
+      }
+      while (persistPromiseRef.current) {
+        await persistPromiseRef.current;
+      }
+      const cleaned = latestTextRef.current;
+      if (cleaned === persistedTextRef.current) return true;
+      return persist(cleaned, !isSyncFileLocked(workspaceRoot, pageId));
     };
   });
 
   // Reload editor content when an external file change arrives on the same page.
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyExternalEditorText({
       initializedRef,
       getEditor: get,
@@ -98,7 +98,9 @@ export function useEditorPersistence({
       suppressWriteRef,
       workspaceRoot: workspaceRootRef.current,
       clearPendingWrite: () => clearTimeout(debounceRef.current),
-      shouldApply: () => !isFocusedRef.current,
+      shouldApply: () => isSyncFileLocked(workspaceRoot, pageId)
+        ? persistedTextRef.current === text
+        : !isFocusedRef.current,
     });
   }, [text, revision]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -108,7 +110,7 @@ export function useEditorPersistence({
     if (suppressWriteRef.current) return;
     clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
-      void persist(latestTextRef.current);
+      void flushRef.current();
     }, WRITE_DEBOUNCE_MS);
   };
 }

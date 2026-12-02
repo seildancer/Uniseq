@@ -39,6 +39,7 @@ export default function AutocompleteEditor({
     const editor = get();
     if (!editor) return null;
     const view = editor.action((ctx) => ctx.get(editorViewCtx));
+    if (!view.editable) return null;
     if (isSelectionInsideCode(view.state)) return null;
     const { from } = view.state.selection;
     const $from = view.state.selection.$from;
