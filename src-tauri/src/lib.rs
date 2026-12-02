@@ -19,6 +19,7 @@ use uniseq_backend::{
 
 mod ai;
 mod ai_settings;
+mod diary_password;
 mod sync;
 
 const LAST_WORKSPACE_FILE_NAME: &str = "last-workspace.txt";
@@ -40,6 +41,7 @@ struct AppState {
     ai_requests: Mutex<BTreeMap<String, tokio::sync::watch::Sender<bool>>>,
     ai_history_lock: Arc<Mutex<()>>,
     ai_memory_lock: Arc<Mutex<()>>,
+    diary_password_lock: Arc<Mutex<()>>,
 }
 
 struct SyncLoop {
@@ -2970,6 +2972,10 @@ pub fn run() {
             sync_now,
             ai_settings::get_ai_chat_api_key,
             ai_settings::set_ai_chat_api_key,
+            diary_password::diary_password_mode,
+            diary_password::diary_pin_last_reset,
+            diary_password::reset_diary_pin,
+            diary_password::confirm_diary_password,
             open_ai_chat_session,
             list_ai_chat_sessions,
             get_ai_chat_session,

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import StreamSingleEditor from "./StreamSingleEditor";
+import DiaryPrivacyEditor from "./DiaryPrivacyEditor.jsx";
 import { useLazyStreamDateRange } from "../hooks/useLazyStreamDateRange.js";
 import { compareDateNames, formatDateLabel, maxDateName, todayDateName } from "../utils/streamDates.js";
 import {
@@ -20,10 +21,11 @@ export default function StreamView({
   onNavigate,
   onError,
   onRefresh,
-  diaryBlurEnabled = true,
+  diaryPrivacy,
   hideEmptyDates = false,
 }) {
   const isDual = streamNames.length > 1;
+  const { diaryBlurEnabled } = diaryPrivacy;
   const [focusedEditor, setFocusedEditor] = useState(null);
   const [editorReadyByKey, setEditorReadyByKey] = useState(() => new Map());
   const dayRefs = useRef(new Map());
@@ -188,6 +190,14 @@ export default function StreamView({
   }, [streamNames, focusedEditor]);
 
   useLayoutEffect(() => {
+    if (!diaryBlurEnabled) {
+      setFocusedEditor((current) => current?.startedLockedDraft
+        ? { ...current, startedLockedDraft: false }
+        : current);
+    }
+  }, [diaryBlurEnabled]);
+
+  useLayoutEffect(() => {
     if (focusedEditor) {
       return;
     }
@@ -221,6 +231,9 @@ export default function StreamView({
   }
 
   function focusPaneEditor(event, editorKey) {
+    if (event.currentTarget.querySelector(".diary-editor-unlock")) {
+      return;
+    }
     if (isMobile && event.pointerType && event.pointerType !== "mouse") {
       return;
     }
@@ -238,6 +251,19 @@ export default function StreamView({
     if (event.pointerType === "mouse") {
       event.preventDefault();
     }
+  }
+
+  function handleEditorFocusChange(focused, dateName, streamName, existingPageId) {
+    setFocusedEditor((current) => {
+      const sameEditor = current?.dateName === dateName && current?.streamName === streamName;
+      if (!focused) return sameEditor ? null : current;
+      if (sameEditor) return current;
+      return {
+        dateName,
+        streamName,
+        startedLockedDraft: diaryBlurEnabled && isDiaryStream(streamName) && !existingPageId,
+      };
+    });
   }
 
   function handleEditorReadyChange(editorKey, ready) {
@@ -278,18 +304,15 @@ export default function StreamView({
             const readyState = editorReadyByKey.get(editorKey);
             const isReady = !existingPageId
               || (readyState?.generation === selectedScrollGenerationRef.current && readyState.ready);
-            const shouldBlur = diaryBlurEnabled
-              && isDiaryStream(streamName)
-              && Boolean(existingPageId)
-              && focusedStreamName !== streamName;
-
+            // Autosave can turn an empty diary into a saved page before the user finishes writing.
+            const isWritingDraft = focusedStreamName === streamName && focusedEditor?.startedLockedDraft;
             return {
               streamName,
               editorKey,
               focusEditorRef,
               existingPageId,
               isReady,
-              shouldBlur,
+              requiresUnlock: Boolean(existingPageId) && !isWritingDraft,
             };
           });
           const isEmpty = paneStates.every((pane) => !pane.existingPageId);
@@ -316,14 +339,19 @@ export default function StreamView({
                   <div
                     className={`stream-dual-pane stream-dual-pane--dual${focusedStreamIndex === 1 ? " stream-dual-pane--focus-right" : ""}`}
                   >
-                    {paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, shouldBlur }) => (
+                    {paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }) => (
                       <div
                         key={editorKey}
                         className={`stream-dual-panel${focusedStreamName === streamName ? " stream-dual-panel--focused" : ""}${focusedStreamName && focusedStreamName !== streamName ? " stream-dual-panel--compressed" : ""}`}
                         onPointerDown={(event) => focusPaneEditor(event, editorKey)}
                       >
                         <p className="stream-panel-label">{streamName}</p>
-                        <div className={`stream-editor-pane${shouldBlur ? " stream-editor-pane--privacy-blurred" : ""}`}>
+                        <DiaryPrivacyEditor
+                          className="stream-editor-pane"
+                          privacy={diaryPrivacy}
+                          isDiary={isDiaryStream(streamName)}
+                          requiresUnlock={requiresUnlock}
+                        >
                           <StreamSingleEditor
                             key={editorKey}
                             streamName={streamName}
@@ -336,32 +364,26 @@ export default function StreamView({
                             onRefresh={onRefresh}
                             focusEditorRef={focusEditorRef}
                             onReadyChange={(ready) => handleEditorReadyChange(editorKey, ready)}
-                            onFocusChange={(focused) => {
-                              if (focused) {
-                                setFocusedEditor({ dateName, streamName });
-                                return;
-                              }
-                              setFocusedEditor((current) => {
-                                if (current?.dateName === dateName && current?.streamName === streamName) {
-                                  return null;
-                                }
-                                return current;
-                              });
-                            }}
+                            onFocusChange={(focused) => handleEditorFocusChange(focused, dateName, streamName, existingPageId)}
                           />
-                        </div>
+                        </DiaryPrivacyEditor>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, shouldBlur }) => (
+                  paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }) => (
                     <div
                       key={editorKey}
                       className="stream-single-pane"
                       onPointerDown={(event) => focusPaneEditor(event, editorKey)}
                     >
                       <p className="stream-panel-label">{streamName}</p>
-                      <div className={`stream-editor-pane${shouldBlur ? " stream-editor-pane--privacy-blurred" : ""}`}>
+                      <DiaryPrivacyEditor
+                        className="stream-editor-pane"
+                        privacy={diaryPrivacy}
+                        isDiary={isDiaryStream(streamName)}
+                        requiresUnlock={requiresUnlock}
+                      >
                         <StreamSingleEditor
                           key={editorKey}
                           streamName={streamName}
@@ -374,20 +396,9 @@ export default function StreamView({
                           onRefresh={onRefresh}
                           focusEditorRef={focusEditorRef}
                           onReadyChange={(ready) => handleEditorReadyChange(editorKey, ready)}
-                          onFocusChange={(focused) => {
-                            if (focused) {
-                              setFocusedEditor({ dateName, streamName });
-                              return;
-                            }
-                            setFocusedEditor((current) => {
-                              if (current?.dateName === dateName && current?.streamName === streamName) {
-                                return null;
-                              }
-                              return current;
-                            });
-                          }}
+                          onFocusChange={(focused) => handleEditorFocusChange(focused, dateName, streamName, existingPageId)}
                         />
-                      </div>
+                      </DiaryPrivacyEditor>
                     </div>
                   ))
                 )}

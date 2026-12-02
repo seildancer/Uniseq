@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { breadcrumbItemsForStreamSelection } from "./EditorBreadcrumb.jsx";
 import SidebarCalendar from "./SidebarCalendar.jsx";
 import StreamView from "./StreamView.jsx";
+import DiaryPinControl from "./DiaryPinControl.jsx";
 import { areArraysEqual } from "../utils/arrays.js";
 import {
   isDiaryStream,
@@ -24,9 +25,8 @@ export default function StreamWorkspace({
   streamPagesByDate,
   regularPages,
   streamReloadToken,
-  diaryBlurEnabled,
+  diaryPrivacy,
   hideEmptyDates,
-  onDiaryBlurToggle,
   onSidebarWidthChange,
   sidebarCollapsed,
   sidebarChrome,
@@ -44,6 +44,7 @@ export default function StreamWorkspace({
   onRefresh,
   panelChrome,
 }) {
+  const { diaryBlurEnabled, lockDiary } = diaryPrivacy;
   const sidebarRef = useRef(null);
   const editorScrollRef = useRef(null);
   const resizeStateRef = useRef(null);
@@ -189,7 +190,7 @@ export default function StreamWorkspace({
         onNavigate: onNavigatePage,
         onError,
         onRefresh,
-        diaryBlurEnabled,
+        diaryPrivacy,
         hideEmptyDates,
       };
 
@@ -464,26 +465,22 @@ export default function StreamWorkspace({
                             {streamName}
                           </button>
                           {isDiary ? (
-                            <button
-                              type="button"
-                              className={`stream-blur-toggle${diaryBlurEnabled ? " stream-blur-toggle--active" : ""}`}
-                              aria-pressed={diaryBlurEnabled}
-                              title={diaryBlurEnabled ? "Diary blur on — click to reveal" : "Diary blur off — click to hide"}
-                              onClick={onDiaryBlurToggle}
-                            >
-                              {diaryBlurEnabled ? (
-                                <svg viewBox="0 0 16 12" width="13" height="10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M2 1.5 14 10.5" />
-                                  <path d="M5 4C3.2 5.2 1.5 6.5 1.5 6.5C4 10.5 12 10.5 14.5 6.5" />
-                                  <path d="M9.5 2.5C11.5 3.5 13.5 5.2 14.5 6.5" />
+                            diaryBlurEnabled ? (
+                              <DiaryPinControl privacy={diaryPrivacy} variant="sidebar" />
+                            ) : (
+                              <button
+                                type="button"
+                                className="stream-blur-toggle"
+                                aria-label="Lock all diary entries"
+                                title="Lock all diary entries"
+                                onClick={lockDiary}
+                              >
+                                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <rect x="3.5" y="7" width="9" height="6.5" rx="1.3" />
+                                  <path d="M5.5 7V5a2.5 2.5 0 0 1 4.7-1.2" />
                                 </svg>
-                              ) : (
-                                <svg viewBox="0 0 16 12" width="13" height="10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M1.5 6C4 1.5 12 1.5 14.5 6C12 10.5 4 10.5 1.5 6Z" />
-                                  <circle cx="8" cy="6" r="2" />
-                                </svg>
-                              )}
-                            </button>
+                              </button>
+                            )
                           ) : null}
                           {!isPrimary ? (
                             <div className="stream-menu-wrap">

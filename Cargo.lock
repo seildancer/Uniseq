@@ -4232,6 +4232,7 @@ dependencies = [
  "objc2-foundation",
  "open",
  "reqwest 0.12.4",
+ "ring",
  "serde",
  "serde_json",
  "tauri",

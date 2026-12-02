@@ -10,13 +10,17 @@ export function useStreamDocumentState({
   onRefresh,
 }) {
   const fallbackPageId = `stream:${streamName}/${dateName}`;
-  const loadSeqRef = useRef(0);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
   const loadedPageIdRef = useRef(null);
   const skipNextExistingPageHydrationRef = useRef(false);
   const [backedPageId, setBackedPageId] = useState(existingPageId ?? fallbackPageId);
   const [backedText, setBackedText] = useState("");
   const [backedRevision, setBackedRevision] = useState(null);
   const [loading, setLoading] = useState(Boolean(existingPageId));
+  const clearingRemovedPage = !existingPageId
+    && loadedPageIdRef.current === fallbackPageId
+    && !skipNextExistingPageHydrationRef.current;
   const shouldSkipFirstExistingPageHydration = (
     skipNextExistingPageHydrationRef.current
     && existingPageId === fallbackPageId
@@ -58,21 +62,17 @@ export function useStreamDocumentState({
     if (isColdLoad) {
       setLoading(true);
     }
-    const seq = ++loadSeqRef.current;
+    let active = true;
     invoke("page_content", { pageId: backedPageId })
       .then((result) => {
-        if (seq !== loadSeqRef.current) {
-          return;
-        }
+        if (!active) return;
         loadedPageIdRef.current = backedPageId;
         setBackedText(result.text);
         setBackedRevision(result.revision);
         setLoading(false);
       })
       .catch((error) => {
-        if (seq !== loadSeqRef.current) {
-          return;
-        }
+        if (!active) return;
         setLoading(false);
         if (error?.code === "missing_page") {
           loadedPageIdRef.current = null;
@@ -81,14 +81,14 @@ export function useStreamDocumentState({
           setBackedRevision(null);
           return;
         }
-        onError?.(error);
+        onErrorRef.current?.(error);
       });
+    return () => { active = false; };
   }, [
     backedPageId,
     existingPageId,
     fallbackPageId,
     reloadToken,
-    onError,
     shouldSkipFirstExistingPageHydration,
   ]);
 
@@ -110,7 +110,7 @@ export function useStreamDocumentState({
     backedPageId,
     backedRevision,
     backedText,
-    loading,
+    loading: loading || clearingRemovedPage,
     handleConflictReload,
     handlePersisted: () => {
       if (!existingPageId && backedPageId === fallbackPageId) {

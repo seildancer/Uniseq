@@ -4,6 +4,7 @@ import { WorkspaceContext } from "./WorkspaceContext.js";
 import Editor from "./Editor.jsx";
 import EditorBreadcrumb, { breadcrumbItemsForPageId } from "./components/EditorBreadcrumb.jsx";
 import AiChatPanel from "./components/AiChatPanel.jsx";
+import DiaryPinReset from "./components/DiaryPinReset.jsx";
 import { loadAiChatApiKey, saveAiChatApiKey } from "./utils/aiChatSettings.js";
 import LinkedReferences from "./components/LinkedReferences.jsx";
 import StreamWorkspace from "./components/StreamWorkspace.jsx";
@@ -27,6 +28,7 @@ import {
 } from "./utils/aiChat.js";
 import {
   dateHasContentForSelection,
+  isDiaryStream,
   orderStreamNamesForDisplay,
   readStreamName,
   readDualStreamNames,
@@ -40,6 +42,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { platform } from "@tauri-apps/plugin-os";
 import { useMobileKeyboard, useMobileKeyboardForced } from "./hooks/useMobileKeyboard.js";
+import { useDiaryPrivacy } from "./hooks/useDiaryPrivacy.js";
 import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
 import { coerceSyncProgress } from "./utils/syncProgress.js";
 import { resolveRemoteWorkspaceSelection, retainRemoteWorkspaceSelection } from "./utils/remoteWorkspace.js";
@@ -861,7 +864,7 @@ export default function App() {
   const [pageOrderByParent, setPageOrderByParent] = useState({});
   const [streamNames, setStreamNames] = useState([]);
   const [streamOrder, setStreamOrder] = useState([]);
-  const [diaryBlurEnabled, setDiaryBlurEnabled] = useState(true);
+  const diaryPrivacy = useDiaryPrivacy(workspace);
   const [hideEmptyStreamDates, setHideEmptyStreamDates] = useState(false);
   const [selectionHistoryState, setSelectionHistoryState] = useState(() => ({
     entries: [defaultStreamSelection()],
@@ -916,6 +919,7 @@ export default function App() {
   const [searchLoading, setSearchLoading] = useState(false);
   const [pageMenuOpenId, setPageMenuOpenId] = useState(null);
   const [modal, setModal] = useState(null);
+  const [resettingDiaryPin, setResettingDiaryPin] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [editorRenameValue, setEditorRenameValue] = useState("");
   const [moveTarget, setMoveTarget] = useState("");
@@ -2305,6 +2309,7 @@ export default function App() {
   }
 
   function closeModal() {
+    if (resettingDiaryPin) return;
     setModal(null);
     setRenameValue("");
     setMoveTarget("");
@@ -4148,6 +4153,17 @@ export default function App() {
                 <button
                   className="topbar-menu-item"
                   type="button"
+                  onClick={() => {
+                    diaryPrivacy.lockDiary();
+                    setMenuOpen(false);
+                    setModal({ type: "reset_diary_pin" });
+                  }}
+                >
+                  Reset diary PIN
+                </button>
+                <button
+                  className="topbar-menu-item"
+                  type="button"
                   onClick={openInfoModal}
                 >
                   Info
@@ -4227,7 +4243,7 @@ export default function App() {
     return (
       <WorkspaceContext.Provider value={workspace.root_path}>
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
-          <div className="workspace-layout">
+          <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
           <section className="workspace-shell" inert={isMobile && aiChat.isOpen ? "" : undefined}>
             {visibleError ? (
               <div className="snackbar" role="alert" aria-live="assertive">
@@ -4284,9 +4300,8 @@ export default function App() {
                 streamPagesByDate={streamPagesByDate}
                 regularPages={regularPages}
                 streamReloadToken={streamReloadToken}
-                diaryBlurEnabled={diaryBlurEnabled}
+                diaryPrivacy={diaryPrivacy}
                 hideEmptyDates={hideEmptyStreamDates}
-                onDiaryBlurToggle={() => setDiaryBlurEnabled((enabled) => !enabled)}
                 onSidebarWidthChange={(width) => {
                   setSidebarCollapsed(false);
                   setSidebarWidth(width);
@@ -4445,7 +4460,7 @@ export default function App() {
                             <LinkedReferences
                               entries={linkedRefs}
                               pages={pages}
-                              diaryBlurEnabled={diaryBlurEnabled}
+                              diaryPrivacy={diaryPrivacy}
                               onNavigate={handleNavigateToPageId}
                               onReload={() => loadPageLinkedRefs(loadedPageId)}
                               onNotice={(message) => showNotice(message, "linked_refs_reload")}
@@ -4534,7 +4549,21 @@ export default function App() {
                 <div
                   className={`modal${modal.type === "search" ? " modal--search" : ""}${modal.type === "sync-setup" || modal.type === "sync-conflicts" ? " modal--sync" : ""}${modal.type === "remove_empty" ? " modal--remove-empty" : ""}`}
                   onClick={(e) => e.stopPropagation()}
+                  role={modal.type === "reset_diary_pin" ? "dialog" : undefined}
+                  aria-modal={modal.type === "reset_diary_pin" ? true : undefined}
+                  aria-labelledby={modal.type === "reset_diary_pin" ? "diary-pin-reset-title" : undefined}
                 >
+                {modal.type === "reset_diary_pin" && (
+                  <DiaryPinReset
+                    onCancel={closeModal}
+                    onComplete={() => {
+                      setModal(null);
+                      showNotice("Diary PIN reset. Use your new PIN to unlock the diary.", "diary_pin_reset");
+                    }}
+                    busy={resettingDiaryPin}
+                    onBusyChange={setResettingDiaryPin}
+                  />
+                )}
                 {modal.type === "rename" && (
                   <>
                     <h3>Rename page</h3>
@@ -5037,7 +5066,7 @@ export default function App() {
                           const streamName = readStreamName(result.location);
                           return (
                             <button
-                              key={`${result.page_id}:${result.matched_field}:${result.snippet ?? ""}`}
+                              key={`${result.page_id}:${result.matched_field}`}
                               className="topbar-search-result"
                               type="button"
                               onClick={() => openSearchResult(result)}
@@ -5054,7 +5083,7 @@ export default function App() {
                                 ) : null}
                                 <span className="topbar-search-result-id">{result.page_id}</span>
                               </div>
-                              {result.snippet ? (
+                              {result.snippet && !(diaryPrivacy.diaryBlurEnabled && isDiaryStream(streamName)) ? (
                                 <div className="topbar-search-result-snippet">{result.snippet}</div>
                               ) : null}
                             </button>
@@ -5140,7 +5169,7 @@ export default function App() {
             </div>
           )}
 
-          {isKeyboardVisible && !aiChat.isOpen && (
+          {isKeyboardVisible && !aiChat.isOpen && !diaryPrivacy.request && modal?.type !== "reset_diary_pin" && (
             <MobileKeyboardBar keyboardHeight={keyboardHeight} />
           )}
           {renderSyncProgressOverlay()}
