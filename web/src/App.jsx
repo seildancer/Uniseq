@@ -4511,6 +4511,10 @@ export default function App() {
                               onNavigate={handleNavigateToPageId}
                               onConflict={() => void handleEditorConflict()}
                               onPersisted={handlePagePersisted}
+                              onStaleSnapshot={() => refreshSyncedFileRef.current({
+                                root: workspace.root_path.replaceAll("\\", "/"),
+                                page_id: loadedPageId,
+                              })}
                               focusEditorRef={pageEditorFocusRef}
                             />
                           </div>
@@ -4520,7 +4524,7 @@ export default function App() {
                               pages={pages}
                               diaryBlurEnabled={diaryBlurEnabled}
                               onNavigate={handleNavigateToPageId}
-                              onReload={() => loadPageLinkedRefs(loadedPageId)}
+                              onReload={() => loadPageLinkedRefs(loadedPageId, flushSync)}
                               onNotice={(message) => showNotice(message, "linked_refs_reload")}
                             />
                           ) : null}

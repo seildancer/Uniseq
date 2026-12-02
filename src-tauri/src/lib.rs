@@ -21,6 +21,7 @@ use uniseq_backend::{
 mod ai;
 mod ai_settings;
 mod sync;
+mod sync_editor;
 
 const LAST_WORKSPACE_FILE_NAME: &str = "last-workspace.txt";
 const PAGE_ORDER_FILE_NAME: &str = "page-order.json";
@@ -38,7 +39,7 @@ const AI_MEMORY_TARGET_WORDS: usize = 1_500;
 struct AppState {
     controller: Mutex<WorkspaceController>,
     sync_lock: Arc<Mutex<()>>,
-    sync_file_ready: Mutex<Option<(u64, mpsc::Sender<bool>)>>,
+    sync_editors: Mutex<sync_editor::SyncEditors>,
     ai_requests: Mutex<BTreeMap<String, tokio::sync::watch::Sender<bool>>>,
     ai_history_lock: Arc<Mutex<()>>,
     ai_memory_lock: Arc<Mutex<()>>,
@@ -2018,10 +2019,74 @@ async fn sync_now(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
 
 #[tauri::command]
 fn acknowledge_sync_file(state: State<'_, AppState>, id: u64, ready: bool) {
-    let pending = state.sync_file_ready.lock().unwrap();
-    if let Some((_, sender)) = pending.as_ref().filter(|(pending_id, _)| *pending_id == id) {
-        let _ = sender.send(ready);
+    state.sync_editors.lock().unwrap().acknowledge(id, ready);
+}
+
+#[tauri::command]
+fn register_sync_editor(
+    state: State<'_, AppState>,
+    root: String,
+    page_id: String,
+    editor_id: String,
+) -> CommandResult<SyncEditorRegistration> {
+    let controller = state.controller.lock().unwrap();
+    let session = controller.session()?;
+    if workspace_path_to_string(&session.workspace_root()) != root {
+        return Err(ErrorDto::no_workspace_open());
     }
+    let parsed_page_id =
+        parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
+    let revision = match session.page_summary(&parsed_page_id) {
+        Ok(page) => Some(FileFingerprintDto::from(page.revision)),
+        Err(CoreError::MissingPage) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let lock = state
+        .sync_editors
+        .lock()
+        .unwrap()
+        .register(sync_editor::EditorFile { root, page_id }, editor_id);
+    Ok(SyncEditorRegistration { lock, revision })
+}
+
+#[derive(Serialize)]
+struct SyncEditorRegistration {
+    lock: Option<sync_editor::FileLock>,
+    revision: Option<FileFingerprintDto>,
+}
+
+#[tauri::command]
+fn unregister_sync_editor(
+    state: State<'_, AppState>,
+    root: String,
+    page_id: String,
+    editor_id: String,
+) {
+    state
+        .sync_editors
+        .lock()
+        .unwrap()
+        .unregister(&sync_editor::EditorFile { root, page_id }, &editor_id);
+}
+
+fn require_sync_file_writable(
+    state: &AppState,
+    controller: &WorkspaceController,
+    page_id: &str,
+) -> CommandResult<()> {
+    let page_id = parse_page_id_input(page_id).map_err(|_| ErrorDto::invalid_page_id(page_id))?;
+    let file = sync_editor::EditorFile {
+        root: workspace_path_to_string(&controller.session()?.workspace_root()),
+        page_id: page_id_to_string(&page_id),
+    };
+    if state.sync_editors.lock().unwrap().blocks_writes(&file) {
+        return Err(ErrorDto {
+            code: "sync_file_locked",
+            message: "This file is being synchronized".to_owned(),
+            path: Some(file.page_id),
+        });
+    }
+    Ok(())
 }
 
 fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
@@ -2577,11 +2642,9 @@ fn write_page_content(
     text: String,
     expected_revision: Option<FileFingerprintInputDto>,
 ) -> CommandResult<PageContentDto> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .write_page_content(page_id, text, expected_revision)
+    let controller = state.controller.lock().unwrap();
+    require_sync_file_writable(&state, &controller, &page_id)?;
+    controller.write_page_content(page_id, text, expected_revision)
 }
 
 #[tauri::command]
@@ -2666,11 +2729,9 @@ fn save_ai_chat_note(
     page_id: String,
     text: String,
 ) -> CommandResult<()> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .save_ai_chat_note(page_id, text)
+    let controller = state.controller.lock().unwrap();
+    require_sync_file_writable(&state, &controller, &page_id)?;
+    controller.save_ai_chat_note(page_id, text)
 }
 
 #[tauri::command]
@@ -2772,11 +2833,9 @@ fn write_block_markdown(
     handle: BlockHandleDto,
     replacement_markdown: String,
 ) -> CommandResult<BlockSnapshotDto> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .write_block_markdown(handle, replacement_markdown)
+    let controller = state.controller.lock().unwrap();
+    require_sync_file_writable(&state, &controller, &handle.source_page_id)?;
+    controller.write_block_markdown(handle, replacement_markdown)
 }
 
 #[tauri::command]
@@ -2975,6 +3034,8 @@ pub fn run() {
             set_workspace_sync_enabled,
             sync_now,
             acknowledge_sync_file,
+            register_sync_editor,
+            unregister_sync_editor,
             ai_settings::get_ai_chat_api_key,
             ai_settings::set_ai_chat_api_key,
             open_ai_chat_session,

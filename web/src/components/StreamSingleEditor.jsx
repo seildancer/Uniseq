@@ -34,6 +34,7 @@ function BackedStreamEditor({
   return (
     <MilkdownMarkdownEditor
       documentKey={pageId}
+      revision={revision}
       onSyncReload={onSyncReload}
       text={text}
       pages={pages}

@@ -4,7 +4,7 @@ import { cleanEditorMarkdownForPersistence } from "../utils/stripBreak";
 import { toStoredMarkdown } from "../utils/imageMarkdown";
 import { WorkspaceContext } from "../WorkspaceContext.js";
 import { applyExternalEditorText } from "./applyExternalEditorText";
-import { isSyncFileLocked } from "../utils/syncFileLock";
+import { canEditSyncFile, isSyncFileLocked } from "../utils/syncFileLock";
 
 const WRITE_DEBOUNCE_MS = 300;
 
@@ -98,9 +98,9 @@ export function useEditorPersistence({
       suppressWriteRef,
       workspaceRoot: workspaceRootRef.current,
       clearPendingWrite: () => clearTimeout(debounceRef.current),
-      shouldApply: () => isSyncFileLocked(workspaceRoot, pageId)
-        ? persistedTextRef.current === text
-        : !isFocusedRef.current,
+      shouldApply: () => canEditSyncFile(workspaceRoot, pageId)
+        ? !isFocusedRef.current
+        : persistedTextRef.current === text,
     });
   }, [text, revision]); // eslint-disable-line react-hooks/exhaustive-deps
 

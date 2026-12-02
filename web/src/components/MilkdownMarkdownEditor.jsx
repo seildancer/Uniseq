@@ -19,7 +19,7 @@ import AutocompleteEditor from "./Autocomplete";
 import { WorkspaceContext } from "../WorkspaceContext.js";
 import { toEditorMarkdown } from "../utils/imageMarkdown.js";
 import { useSyncEditorPersistence } from "../hooks/useSyncEditorPersistence";
-import { isSyncFileLocked, subscribeToSyncFileLocks } from "../utils/syncFileLock";
+import { canEditSyncFile, isSyncFileLocked, subscribeToSyncFileLocks } from "../utils/syncFileLock";
 import { isExternalEditorDocument } from "../hooks/applyExternalEditorText";
 
 function MilkdownMarkdownEditorInner({
@@ -36,10 +36,13 @@ function MilkdownMarkdownEditorInner({
   onFocusChange,
 }) {
   const workspaceRoot = useContext(WorkspaceContext);
-  const editable = () => !isSyncFileLocked(workspaceRoot, syncPageId);
+  const editable = () => canEditSyncFile(workspaceRoot, syncPageId);
   const editableRef = useRef(editable);
   editableRef.current = editable;
-  const isEditable = useSyncExternalStore(subscribeToSyncFileLocks, editable);
+  const isLocked = useSyncExternalStore(
+    subscribeToSyncFileLocks,
+    () => isSyncFileLocked(workspaceRoot, syncPageId),
+  );
   const reportedDocument = useRef(null);
   const navigateRef = useRef(onNavigate);
   const pagesRef = useRef(pages);
@@ -162,7 +165,7 @@ function MilkdownMarkdownEditorInner({
 
   return (
     <AutocompleteEditor get={get} pages={pages} className={className} onFocusChange={onFocusChange}>
-      {!isEditable ? <span className="sync-editor-status" role="status">Syncing · Read-only</span> : null}
+      {isLocked ? <span className="sync-editor-status" role="status">Syncing · Read-only</span> : null}
       <Milkdown />
     </AutocompleteEditor>
   );
@@ -171,7 +174,9 @@ function MilkdownMarkdownEditorInner({
 export default function MilkdownMarkdownEditor({
   documentKey,
   syncPageId = documentKey,
+  revision,
   onSyncReload,
+  onStaleSnapshot,
   text,
   pages,
   onNavigate,
@@ -184,7 +189,9 @@ export default function MilkdownMarkdownEditor({
 }) {
   const workspaceRoot = useContext(WorkspaceContext);
   const editorInput = useRef(null);
-  useSyncEditorPersistence(workspaceRoot, syncPageId, flushRef, editorInput, onSyncReload);
+  useSyncEditorPersistence(workspaceRoot, syncPageId, flushRef, editorInput, {
+    revision, onSyncReload, onStaleSnapshot,
+  });
 
   return (
     <MilkdownProvider>

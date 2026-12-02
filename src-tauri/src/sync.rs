@@ -948,41 +948,53 @@ where
 
 struct SyncFileGuard<'a> {
     app: &'a AppHandle,
-    event: SyncFileEvent,
-}
-
-#[derive(Clone, Serialize)]
-struct SyncFileEvent {
-    id: u64,
-    root: String,
-    page_id: String,
-    changed: bool,
+    event: super::sync_editor::FileLock,
 }
 
 impl<'a> SyncFileGuard<'a> {
-    fn new(app: &'a AppHandle, root: &Path, page_id: &PageId) -> (Self, bool) {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        let event = SyncFileEvent {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            root: super::workspace_path_to_string(root),
-            page_id: super::page_id_to_string(page_id),
-            changed: false,
-        };
+    fn new(
+        app: &'a AppHandle,
+        root: &Path,
+        page_id: &PageId,
+        waiting: impl FnOnce(),
+    ) -> Option<Self> {
         let state = app.state::<super::AppState>();
-        let (sender, receiver) = mpsc::channel();
-        *state.sync_file_ready.lock().unwrap() = Some((event.id, sender));
-        let ready = app.emit("sync-file-prepare", &event).is_ok()
-            && receiver
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap_or(false);
-        *state.sync_file_ready.lock().unwrap() = None;
-        (Self { app, event }, ready)
+        let (event, receiver) =
+            state
+                .sync_editors
+                .lock()
+                .unwrap()
+                .lock(super::sync_editor::EditorFile {
+                    root: super::workspace_path_to_string(root),
+                    page_id: super::page_id_to_string(page_id),
+                });
+        let guard = Self { app, event };
+        if let Some(receiver) = receiver {
+            waiting();
+            if app.emit("sync-file-prepare", &guard.event).is_err()
+                || !receiver
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap_or(false)
+            {
+                return None;
+            }
+            state
+                .sync_editors
+                .lock()
+                .unwrap()
+                .start_sync(guard.event.id);
+        }
+        Some(guard)
     }
 }
 
 impl Drop for SyncFileGuard<'_> {
     fn drop(&mut self) {
-        let _ = self.app.emit("sync-file-finished", &self.event);
+        let state = self.app.state::<super::AppState>();
+        let notify_frontend = state.sync_editors.lock().unwrap().unlock(self.event.id);
+        if notify_frontend {
+            let _ = self.app.emit("sync-file-finished", &self.event);
+        }
     }
 }
 
@@ -1060,28 +1072,22 @@ where
         .into_iter()
         .map(|file| (file.path.clone(), file))
         .collect::<BTreeMap<_, _>>();
-    let mut local_files = scan_local_files_with_progress(root, |current, total, path| {
-        let detail = if total == 0 {
-            "No local files to scan".to_owned()
-        } else if current == 0 {
-            format!("Scanning {total} local files")
-        } else {
-            format!("Scanned {current} of {total} local files")
-        };
-        progress(SyncProgress {
-            operation: SyncProgressOperation::Sync,
-            phase: SyncProgressPhase::ScanningLocal,
-            current,
-            total,
-            path: path.map(str::to_owned),
-            detail: Some(detail),
-        });
-    })?;
+    progress(SyncProgress {
+        operation: SyncProgressOperation::Sync,
+        phase: SyncProgressPhase::ScanningLocal,
+        current: 0,
+        total: 0,
+        path: None,
+        detail: Some("Listing local files".to_owned()),
+    });
     let mut all_paths = BTreeSet::new();
-    all_paths.extend(local_files.keys().cloned());
+    all_paths.extend(
+        collect_local_file_entries(root)?
+            .into_iter()
+            .map(|entry| entry.remote_path),
+    );
     all_paths.extend(remote_by_path.keys().cloned());
     all_paths.extend(state.files.keys().cloned());
-    let all_paths = all_paths.into_iter().collect::<Vec<_>>();
     let total = all_paths.len();
     progress(SyncProgress {
         operation: SyncProgressOperation::Sync,
@@ -1105,60 +1111,51 @@ where
             if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 break;
             }
-            let scanned_local = local_files.remove(&path);
+            let relative = path_from_remote(&path)?;
+            let page_id = PageId::from_workspace_path(&relative).ok();
+            let mut file_guard = match (app, &page_id) {
+                (Some(app), Some(page_id)) => {
+                    let guard = SyncFileGuard::new(app, root, page_id, || {
+                        progress(SyncProgress {
+                            operation: SyncProgressOperation::Sync,
+                            phase: SyncProgressPhase::Waiting,
+                            current: index,
+                            total,
+                            path: Some(path.clone()),
+                            detail: Some(format!("Waiting for local edits to save · {path}")),
+                        });
+                    });
+                    if guard.is_none() {
+                        deferred = true;
+                        continue;
+                    }
+                    guard
+                }
+                _ => None,
+            };
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                break;
+            }
+            let local_bytes = if let Some(app) = app {
+                let state = app.state::<super::AppState>();
+                let controller = state.controller.lock().unwrap();
+                if !controller
+                    .session()
+                    .is_ok_and(|session| session.workspace_root() == root)
+                {
+                    break;
+                }
+                read_local_file(root, &relative)?
+            } else {
+                read_local_file(root, &relative)?
+            };
+            let local = local_bytes.as_deref().map(LocalFileMeta::from_bytes);
             let remote = remote_by_path.get(&path);
             let previous = state.files.get(&path).cloned();
             let remote_changed = remote.map(|meta| meta.remote_version.as_str())
                 != previous
                     .as_ref()
                     .and_then(|file| file.remote_version.as_deref());
-            let local_changed = scanned_local.as_ref().map(|file| file.hash.as_str())
-                != previous.as_ref().map(|file| file.local_hash.as_str());
-            let relative = path_from_remote(&path)?;
-            let page_id = PageId::from_workspace_path(&relative).ok();
-            let needs_sync = local_changed || remote_changed;
-            let mut file_guard = None;
-            if let (true, Some(app), Some(page_id)) = (needs_sync, app, &page_id) {
-                progress(SyncProgress {
-                    operation: SyncProgressOperation::Sync,
-                    phase: SyncProgressPhase::Waiting,
-                    current: index,
-                    total,
-                    path: Some(path.clone()),
-                    detail: Some(format!("Waiting for local edits to save · {path}")),
-                });
-                let (guard, ready) = SyncFileGuard::new(app, root, page_id);
-                if !ready {
-                    deferred = true;
-                    continue;
-                }
-                file_guard = Some(guard);
-            }
-            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                break;
-            }
-            let local_bytes = if needs_sync {
-                if let Some(app) = app {
-                    let state = app.state::<super::AppState>();
-                    let controller = state.controller.lock().unwrap();
-                    if !controller
-                        .session()
-                        .is_ok_and(|session| session.workspace_root() == root)
-                    {
-                        break;
-                    }
-                    read_local_file(root, &relative)?
-                } else {
-                    read_local_file(root, &relative)?
-                }
-            } else {
-                None
-            };
-            let local = if needs_sync {
-                local_bytes.as_deref().map(LocalFileMeta::from_bytes)
-            } else {
-                scanned_local
-            };
             let local_changed = match (&local, &previous) {
                 (Some(local), Some(previous)) => local.hash != previous.local_hash,
                 (Some(_), None) => true,
@@ -2410,6 +2407,28 @@ mod tests {
                 .as_deref(),
             Some("v1")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn file_comparison_observes_edits_made_after_listing() {
+        let root = conflict_test_workspace("edit-after-listing", b"old", Some(b"old"));
+        let provider = FileProvider {
+            content: b"old".to_vec(),
+            listed_version: "v1".to_owned(),
+            pulled_version: "v1".to_owned(),
+            fail_pull: false,
+            push_calls: Default::default(),
+        };
+        let path = root.join("pages/A.md");
+        sync_once_with_progress(&root, &provider, |progress| {
+            if progress.phase == SyncProgressPhase::Comparing && progress.current == 0 {
+                fs::write(&path, b"new local edit").unwrap();
+            }
+        })
+        .unwrap();
+        assert_eq!(provider.push_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read(&path).unwrap(), b"new local edit");
         fs::remove_dir_all(root).unwrap();
     }
 

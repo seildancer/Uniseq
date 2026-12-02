@@ -35,6 +35,8 @@ export default function BlockEditor({
       <MilkdownMarkdownEditor
         documentKey={editorKey}
         syncPageId={entry.source_page_id}
+        revision={entry.block.handle.source_page_revision}
+        onStaleSnapshot={onReload}
         text={entry.block.markdown}
         pages={pages}
         onNavigate={onNavigate}
