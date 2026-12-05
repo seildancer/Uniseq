@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 
 export function useStreamDocumentState({
@@ -106,12 +107,26 @@ export function useStreamDocumentState({
     }
   }
 
+  async function handleSyncReload() {
+    const seq = ++loadSeqRef.current;
+    const snapshot = await invoke("page_content", { pageId: backedPageId }).catch((error) => {
+      if (error?.code !== "missing_page") throw error;
+      return { text: "", revision: null };
+    });
+    if (seq !== loadSeqRef.current) return;
+    flushSync(() => {
+      setBackedText(snapshot.text);
+      setBackedRevision(snapshot.revision);
+    });
+  }
+
   return {
     backedPageId,
     backedRevision,
     backedText,
     loading: loading || clearingRemovedPage,
     handleConflictReload,
+    handleSyncReload,
     handlePersisted: () => {
       if (!existingPageId && backedPageId === fallbackPageId) {
         loadedPageIdRef.current = fallbackPageId;

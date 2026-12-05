@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,6 +22,7 @@ mod ai;
 mod ai_settings;
 mod diary_password;
 mod sync;
+mod sync_editor;
 
 const LAST_WORKSPACE_FILE_NAME: &str = "last-workspace.txt";
 const PAGE_ORDER_FILE_NAME: &str = "page-order.json";
@@ -38,6 +40,7 @@ const AI_MEMORY_TARGET_WORDS: usize = 1_500;
 struct AppState {
     controller: Mutex<WorkspaceController>,
     sync_lock: Arc<Mutex<()>>,
+    sync_editors: Mutex<sync_editor::SyncEditors>,
     ai_requests: Mutex<BTreeMap<String, tokio::sync::watch::Sender<bool>>>,
     ai_history_lock: Arc<Mutex<()>>,
     ai_memory_lock: Arc<Mutex<()>>,
@@ -46,21 +49,19 @@ struct AppState {
 
 struct SyncLoop {
     sender: mpsc::Sender<sync::SyncLoopMessage>,
-    handle: Option<thread::JoinHandle<()>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl SyncLoop {
-    fn stop(mut self) {
+    fn stop(&self) {
+        self.cancelled.store(true, Ordering::Release);
         let _ = self.sender.send(sync::SyncLoopMessage::Stop);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
     }
 }
 
 impl Drop for SyncLoop {
     fn drop(&mut self) {
-        let _ = self.sender.send(sync::SyncLoopMessage::Stop);
+        self.stop();
     }
 }
 
@@ -1172,7 +1173,7 @@ impl WorkspaceController {
         let provider = sync_provider_for_config(&workspace_root, &config)?;
         let summary = sync::resolve_conflict(&workspace_root, &provider, &path, resolution)
             .map_err(ErrorDto::from)?;
-        if summary.pulled > 0 {
+        if summary.pulled > 0 || summary.deleted_local > 0 {
             self.reopen_workspace()?;
         }
         Ok(self.decorate_sync_summary(summary))
@@ -1191,17 +1192,17 @@ impl WorkspaceController {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let handle = std::thread::spawn(move || sync::run_sync_loop(root, app, sync_lock, rx));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        std::thread::spawn(move || sync::run_sync_loop(root, app, sync_lock, rx, worker_cancelled));
         self.sync_loop = Some(SyncLoop {
             sender: tx,
-            handle: Some(handle),
+            cancelled,
         });
     }
 
     fn stop_sync_loop(&mut self) {
-        if let Some(loop_) = self.sync_loop.take() {
-            loop_.stop();
-        }
+        self.sync_loop = None;
     }
 
     fn notify_local_write(&self) {
@@ -1758,13 +1759,6 @@ fn open_workspace(
     {
         let mut controller = state.controller.lock().unwrap();
         let opened = controller.open_workspace(root_path)?;
-        if let Err(error) = sync::disconnect_deleted_remote(Path::new(&opened.root_path)) {
-            eprintln!(
-                "[uniseq] failed to validate remote sync metadata for '{}': {}",
-                opened.root_path,
-                error.message()
-            );
-        }
         controller.start_sync_loop(app.clone(), Arc::clone(&state.sync_lock));
         write_last_workspace_path(&app, &opened.root_path)?;
         Ok(opened)
@@ -2025,6 +2019,78 @@ async fn sync_now(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
         .map_err(|error| ErrorDto::sync(format!("sync task failed: {error}")))?
 }
 
+#[tauri::command]
+fn acknowledge_sync_file(state: State<'_, AppState>, id: u64, ready: bool) {
+    state.sync_editors.lock().unwrap().acknowledge(id, ready);
+}
+
+#[tauri::command]
+fn register_sync_editor(
+    state: State<'_, AppState>,
+    root: String,
+    page_id: String,
+    editor_id: String,
+) -> CommandResult<SyncEditorRegistration> {
+    let controller = state.controller.lock().unwrap();
+    let session = controller.session()?;
+    if workspace_path_to_string(&session.workspace_root()) != root {
+        return Err(ErrorDto::no_workspace_open());
+    }
+    let parsed_page_id =
+        parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
+    let revision = match session.page_summary(&parsed_page_id) {
+        Ok(page) => Some(FileFingerprintDto::from(page.revision)),
+        Err(CoreError::MissingPage) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let lock = state
+        .sync_editors
+        .lock()
+        .unwrap()
+        .register(sync_editor::EditorFile { root, page_id }, editor_id);
+    Ok(SyncEditorRegistration { lock, revision })
+}
+
+#[derive(Serialize)]
+struct SyncEditorRegistration {
+    lock: Option<sync_editor::FileLock>,
+    revision: Option<FileFingerprintDto>,
+}
+
+#[tauri::command]
+fn unregister_sync_editor(
+    state: State<'_, AppState>,
+    root: String,
+    page_id: String,
+    editor_id: String,
+) {
+    state
+        .sync_editors
+        .lock()
+        .unwrap()
+        .unregister(&sync_editor::EditorFile { root, page_id }, &editor_id);
+}
+
+fn require_sync_file_writable(
+    state: &AppState,
+    controller: &WorkspaceController,
+    page_id: &str,
+) -> CommandResult<()> {
+    let page_id = parse_page_id_input(page_id).map_err(|_| ErrorDto::invalid_page_id(page_id))?;
+    let file = sync_editor::EditorFile {
+        root: workspace_path_to_string(&controller.session()?.workspace_root()),
+        page_id: page_id_to_string(&page_id),
+    };
+    if state.sync_editors.lock().unwrap().blocks_writes(&file) {
+        return Err(ErrorDto {
+            code: "sync_file_locked",
+            message: "This file is being synchronized".to_owned(),
+            path: Some(file.page_id),
+        });
+    }
+    Ok(())
+}
+
 fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
     let state = app.state::<AppState>();
     let workspace_root = state.controller.lock().unwrap().session()?.workspace_root();
@@ -2067,7 +2133,7 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
         }
     };
     eprintln!("[uniseq-debug] sync_now acquired_lock");
-    let result = sync::sync_once_with_progress(&workspace_root, &provider, |progress| {
+    let result = sync::sync_open_workspace(&workspace_root, &provider, &app, None, |progress| {
         eprintln!(
             "[uniseq-debug] sync_progress emit operation={:?} phase={:?} current={} total={} path={:?} detail={:?}",
             progress.operation,
@@ -2088,9 +2154,11 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
                 .map_err(ErrorDto::from)?;
             sync::write_sync_auth_secrets(&workspace_root, &new_secrets).map_err(ErrorDto::from)?;
             let new_provider = sync_provider_for_config(&workspace_root, &config)?;
-            let refreshed = sync::sync_once_with_progress(
+            let refreshed = sync::sync_open_workspace(
                 &workspace_root,
                 &new_provider,
+                &app,
+                None,
                 |progress| {
                     eprintln!(
                         "[uniseq-debug] sync_progress emit_after_refresh operation={:?} phase={:?} current={} total={} path={:?} detail={:?}",
@@ -2149,9 +2217,6 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
         summary.conflicts.len()
     );
     let _ = app.emit("sync-status", &summary.status);
-    if summary.pulled > 0 || summary.deleted_local > 0 {
-        state.controller.lock().unwrap().reopen_workspace()?;
-    }
     Ok(summary)
 }
 
@@ -2511,6 +2576,12 @@ fn resolve_sync_conflict(
     path: String,
     resolution: sync::SyncConflictResolution,
 ) -> CommandResult<sync::SyncRunSummary> {
+    let _guard = state
+        .sync_lock
+        .try_lock()
+        .map_err(|_| {
+            ErrorDto::sync("Wait for workspace sync to finish before resolving a conflict")
+        })?;
     state
         .controller
         .lock()
@@ -2573,11 +2644,9 @@ fn write_page_content(
     text: String,
     expected_revision: Option<FileFingerprintInputDto>,
 ) -> CommandResult<PageContentDto> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .write_page_content(page_id, text, expected_revision)
+    let controller = state.controller.lock().unwrap();
+    require_sync_file_writable(&state, &controller, &page_id)?;
+    controller.write_page_content(page_id, text, expected_revision)
 }
 
 #[tauri::command]
@@ -2662,11 +2731,9 @@ fn save_ai_chat_note(
     page_id: String,
     text: String,
 ) -> CommandResult<()> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .save_ai_chat_note(page_id, text)
+    let controller = state.controller.lock().unwrap();
+    require_sync_file_writable(&state, &controller, &page_id)?;
+    controller.save_ai_chat_note(page_id, text)
 }
 
 #[tauri::command]
@@ -2768,11 +2835,9 @@ fn write_block_markdown(
     handle: BlockHandleDto,
     replacement_markdown: String,
 ) -> CommandResult<BlockSnapshotDto> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .write_block_markdown(handle, replacement_markdown)
+    let controller = state.controller.lock().unwrap();
+    require_sync_file_writable(&state, &controller, &handle.source_page_id)?;
+    controller.write_block_markdown(handle, replacement_markdown)
 }
 
 #[tauri::command]
@@ -2970,6 +3035,9 @@ pub fn run() {
             sync_status,
             set_workspace_sync_enabled,
             sync_now,
+            acknowledge_sync_file,
+            register_sync_editor,
+            unregister_sync_editor,
             ai_settings::get_ai_chat_api_key,
             ai_settings::set_ai_chat_api_key,
             diary_password::diary_password_mode,

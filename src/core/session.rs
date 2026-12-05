@@ -379,6 +379,13 @@ impl WorkspaceSession {
         self.state.write().unwrap().drain_events()
     }
 
+    pub fn reconcile_workspace_file(&self, relative_path: PathBuf) -> Result<(), CoreError> {
+        self.state
+            .write()
+            .unwrap()
+            .apply_incremental_native_paths(BTreeSet::from([relative_path]))
+    }
+
     pub fn take_last_watch_error(&self) -> Option<CoreError> {
         self.state.write().unwrap().last_watch_error.take()
     }

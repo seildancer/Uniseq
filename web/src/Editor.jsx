@@ -12,6 +12,7 @@ function PageEditorInner({
   flushRef,
   onConflict,
   onPersisted,
+  onStaleSnapshot,
   focusEditorRef,
   onFocusChange,
 }) {
@@ -33,6 +34,8 @@ function PageEditorInner({
   return (
     <MilkdownMarkdownEditor
       documentKey={pageId}
+      revision={revision}
+      onStaleSnapshot={onStaleSnapshot}
       text={text}
       pages={pages}
       onNavigate={onNavigate}
@@ -56,6 +59,7 @@ export default function MilkdownEditor({
   onNavigate,
   onConflict,
   onPersisted,
+  onStaleSnapshot,
   focusEditorRef = null,
   onFocusChange = null,
 }) {
@@ -71,6 +75,7 @@ export default function MilkdownEditor({
       flushRef={flushRef}
       onConflict={onConflict}
       onPersisted={onPersisted}
+      onStaleSnapshot={onStaleSnapshot}
       focusEditorRef={focusEditorRef}
       onFocusChange={onFocusChange}
     />

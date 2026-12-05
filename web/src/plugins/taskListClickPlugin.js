@@ -4,6 +4,7 @@ export default function createTaskListClickPlugin() {
   return new Plugin({
     props: {
       handleClick(view, pos, event) {
+        if (!view.editable) return false;
         const target = event.target;
         if (!(target instanceof HTMLElement)) return false;
 
