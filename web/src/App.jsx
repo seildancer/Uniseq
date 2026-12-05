@@ -1565,7 +1565,7 @@ export default function App() {
     const canNavigateForward = selectionHistoryState.index < selectionHistoryState.entries.length - 1;
     const hasSyncConflicts = syncConflicts.length > 0;
     const progress = syncProgress?.operation === "sync" ? syncProgress : null;
-    const syncCount = progress?.total ? `${progress.current} / ${progress.total}` : null;
+    const syncCount = progress?.showCount && progress.total ? `${progress.current} / ${progress.total}` : null;
 
     return (
       <div className="window-controls" data-no-window-drag="true">
@@ -3805,11 +3805,11 @@ export default function App() {
       }),
       listen("sync-background-finished", ({ payload }) => {
         setSyncProgress((current) => (current?.operation === "sync" ? null : current));
-        if (startupSyncRootRef.current === payload.root) {
+        if (payload.full && startupSyncRootRef.current === payload.root) {
           startupSyncRootRef.current = null;
           setForegroundSync((current) => (current === "startup" ? null : current));
           setStartupSyncError(payload.error);
-        } else if (!payload.error) {
+        } else if (payload.full && !payload.error) {
           setStartupSyncError(null);
         }
       }),
@@ -3994,7 +3994,7 @@ export default function App() {
         return;
       }
       console.info("[uniseq-debug] sync-progress coerced", progress);
-      setSyncProgress(progress);
+      setSyncProgress({ ...progress, showCount: event.payload.show_count === true });
       if (shouldLogSyncProgress(progress)) {
         console.info("[uniseq] sync progress", progress);
       }
@@ -4007,28 +4007,6 @@ export default function App() {
       setSyncProgress((current) => (current?.operation === "sync" ? null : current));
     }
   }, [mode]);
-
-  // Notify the Rust sync loop of user activity so it can trigger a pull sooner.
-  useEffect(() => {
-    if (mode !== "workspace") return undefined;
-    let lastSent = 0;
-    const notify = () => {
-      const now = Date.now();
-      if (now - lastSent < 1000) return;
-      lastSent = now;
-      invoke("notify_user_activity");
-    };
-    window.addEventListener("mousemove", notify);
-    window.addEventListener("click", notify);
-    window.addEventListener("keydown", notify);
-    window.addEventListener("touchstart", notify);
-    return () => {
-      window.removeEventListener("mousemove", notify);
-      window.removeEventListener("click", notify);
-      window.removeEventListener("keydown", notify);
-      window.removeEventListener("touchstart", notify);
-    };
-  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!selectedPageId) {

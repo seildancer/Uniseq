@@ -188,6 +188,8 @@ pub struct SyncStatusAuth {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SyncRunSummary {
+    #[serde(skip)]
+    pub(crate) deferred: bool,
     pub pushed: usize,
     pub pulled: usize,
     pub deleted_local: usize,
@@ -219,6 +221,7 @@ pub enum SyncProgressPhase {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SyncProgress {
+    pub show_count: bool,
     pub operation: SyncProgressOperation,
     pub phase: SyncProgressPhase,
     pub current: usize,
@@ -247,6 +250,7 @@ pub struct SyncError {
     message: String,
     pub auth_expired: bool,
     pub remote_missing: bool,
+    file_missing: bool,
 }
 
 type SyncResult<T> = Result<T, SyncError>;
@@ -349,6 +353,7 @@ impl SyncError {
             message: message.into(),
             auth_expired: false,
             remote_missing: false,
+            file_missing: false,
         }
     }
 
@@ -357,6 +362,7 @@ impl SyncError {
             message: message.into(),
             auth_expired: true,
             remote_missing: false,
+            file_missing: false,
         }
     }
 
@@ -365,6 +371,7 @@ impl SyncError {
             message: message.into(),
             auth_expired: false,
             remote_missing: true,
+            file_missing: false,
         }
     }
 
@@ -695,17 +702,7 @@ impl SyncProvider for HttpSyncProvider {
             builder = builder.header("x-uniseq-base-remote-version", base);
         }
         let response = builder.body(request.content).send()?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(SyncError::new_auth_expired("sync token expired"));
-        }
-        if !response.status().is_success() && response.status() != reqwest::StatusCode::CONFLICT {
-            return Err(SyncError::new(format!(
-                "remote push failed for '{}' with status {}",
-                request.path,
-                response.status()
-            )));
-        }
-        push_response_from_response(response)
+        file_write_response(response, "push", &request.path)
     }
 
     fn delete(&self, request: DeleteFileRequest) -> SyncResult<PushResult> {
@@ -718,17 +715,7 @@ impl SyncProvider for HttpSyncProvider {
                 base_remote_version: request.base_remote_version.as_deref(),
             })
             .send()?;
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Err(SyncError::new_auth_expired("sync token expired"));
-        }
-        if !response.status().is_success() && response.status() != reqwest::StatusCode::CONFLICT {
-            return Err(SyncError::new(format!(
-                "remote delete failed for '{}' with status {}",
-                request.path,
-                response.status()
-            )));
-        }
-        push_response_from_response(response)
+        file_write_response(response, "delete", &request.path)
     }
 }
 
@@ -867,6 +854,7 @@ where
 {
     fs::create_dir_all(root)?;
     progress(SyncProgress {
+        show_count: true,
         operation: SyncProgressOperation::InitialPull,
         phase: SyncProgressPhase::Listing,
         current: 0,
@@ -877,6 +865,7 @@ where
     let remote_files = provider.list()?;
     let total = remote_files.len();
     progress(SyncProgress {
+        show_count: true,
         operation: SyncProgressOperation::InitialPull,
         phase: SyncProgressPhase::Pulling,
         current: 0,
@@ -888,6 +877,7 @@ where
         let blob = provider.pull(&meta.path)?;
         write_workspace_file(root, &meta.path, &blob.content)?;
         progress(SyncProgress {
+            show_count: true,
             operation: SyncProgressOperation::InitialPull,
             phase: SyncProgressPhase::Pulling,
             current: index + 1,
@@ -923,6 +913,7 @@ where
     }
     state.last_synced_at = Some(now);
     progress(SyncProgress {
+        show_count: true,
         operation: SyncProgressOperation::InitialPull,
         phase: SyncProgressPhase::Finalizing,
         current: total,
@@ -932,6 +923,7 @@ where
     });
     write_sync_state(root, &state)?;
     Ok(SyncRunSummary {
+        deferred: false,
         pushed: 0,
         pulled: state.files.len(),
         deleted_local: 0,
@@ -1007,7 +999,7 @@ fn sync_once_with_progress<F>(
 where
     F: FnMut(SyncProgress),
 {
-    sync_workspace_files(root, provider, None, None, progress)
+    sync_workspace_files(root, provider, None, None, None, progress)
 }
 
 pub fn sync_open_workspace<F>(
@@ -1020,7 +1012,7 @@ pub fn sync_open_workspace<F>(
 where
     F: FnMut(SyncProgress),
 {
-    sync_workspace_files(root, provider, Some(app), cancelled, progress)
+    sync_workspace_files(root, provider, Some(app), cancelled, None, progress)
 }
 
 fn sync_workspace_files<F>(
@@ -1028,6 +1020,7 @@ fn sync_workspace_files<F>(
     provider: &dyn SyncProvider,
     app: Option<&AppHandle>,
     cancelled: Option<&AtomicBool>,
+    local_paths: Option<&BTreeSet<PathBuf>>,
     mut progress: F,
 ) -> SyncResult<SyncRunSummary>
 where
@@ -1037,6 +1030,7 @@ where
     if !config.as_ref().is_some_and(|config| config.enabled) {
         let state = read_sync_state(root)?;
         return Ok(SyncRunSummary {
+            deferred: false,
             pushed: 0,
             pulled: 0,
             deleted_local: 0,
@@ -1052,44 +1046,57 @@ where
     }
 
     let mut state = read_sync_state(root)?;
-    progress(SyncProgress {
-        operation: SyncProgressOperation::Sync,
-        phase: SyncProgressPhase::Listing,
-        current: 0,
-        total: 0,
-        path: None,
-        detail: Some("Listing remote files".to_owned()),
-    });
-    let remote_files = match provider.list() {
-        Ok(files) => files,
-        Err(error) => {
-            state.last_error = Some(error.message().to_owned());
-            write_sync_state(root, &state)?;
-            return Err(error);
-        }
-    };
-    let remote_by_path = remote_files
-        .into_iter()
-        .map(|file| (file.path.clone(), file))
-        .collect::<BTreeMap<_, _>>();
-    progress(SyncProgress {
-        operation: SyncProgressOperation::Sync,
-        phase: SyncProgressPhase::ScanningLocal,
-        current: 0,
-        total: 0,
-        path: None,
-        detail: Some("Listing local files".to_owned()),
-    });
-    let mut all_paths = BTreeSet::new();
-    all_paths.extend(
-        collect_local_file_entries(root)?
+    let (remote_by_path, all_paths) = if let Some(paths) = local_paths {
+        let paths = paths
+            .iter()
+            .filter(|path| !should_skip_path(path))
+            .map(|path| remote_path_from_relative(path))
+            .collect::<SyncResult<BTreeSet<_>>>()?;
+        (None, paths)
+    } else {
+        progress(SyncProgress {
+            show_count: false,
+            operation: SyncProgressOperation::Sync,
+            phase: SyncProgressPhase::Listing,
+            current: 0,
+            total: 0,
+            path: None,
+            detail: Some("Listing remote files".to_owned()),
+        });
+        let remote_files = match provider.list() {
+            Ok(files) => files,
+            Err(error) => {
+                state.last_error = Some(error.message().to_owned());
+                write_sync_state(root, &state)?;
+                return Err(error);
+            }
+        };
+        let remote_by_path = remote_files
             .into_iter()
-            .map(|entry| entry.remote_path),
-    );
-    all_paths.extend(remote_by_path.keys().cloned());
-    all_paths.extend(state.files.keys().cloned());
+            .map(|file| (file.path, file.remote_version))
+            .collect::<BTreeMap<_, _>>();
+        progress(SyncProgress {
+            show_count: false,
+            operation: SyncProgressOperation::Sync,
+            phase: SyncProgressPhase::ScanningLocal,
+            current: 0,
+            total: 0,
+            path: None,
+            detail: Some("Listing local files".to_owned()),
+        });
+        let mut all_paths = BTreeSet::new();
+        all_paths.extend(
+            collect_local_file_entries(root)?
+                .into_iter()
+                .map(|entry| entry.remote_path),
+        );
+        all_paths.extend(remote_by_path.keys().cloned());
+        all_paths.extend(state.files.keys().cloned());
+        (Some(remote_by_path), all_paths)
+    };
     let total = all_paths.len();
     progress(SyncProgress {
+        show_count: false,
         operation: SyncProgressOperation::Sync,
         phase: SyncProgressPhase::Comparing,
         current: 0,
@@ -1104,10 +1111,12 @@ where
     let mut deleted_local = 0;
     let mut deleted_remote = 0;
     let mut deferred = false;
+    let mut completed = 0;
+    let mut show_count = false;
     let saved_state = state.clone();
 
     let file_result = (|| -> SyncResult<()> {
-        for (index, path) in all_paths.into_iter().enumerate() {
+        for path in all_paths {
             if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 break;
             }
@@ -1117,9 +1126,10 @@ where
                 (Some(app), Some(page_id)) => {
                     let guard = SyncFileGuard::new(app, root, page_id, || {
                         progress(SyncProgress {
+                            show_count,
                             operation: SyncProgressOperation::Sync,
                             phase: SyncProgressPhase::Waiting,
-                            current: index,
+                            current: completed,
                             total,
                             path: Some(path.clone()),
                             detail: Some(format!("Waiting for local edits to save · {path}")),
@@ -1150,12 +1160,16 @@ where
                 read_local_file(root, &relative)?
             };
             let local = local_bytes.as_deref().map(LocalFileMeta::from_bytes);
-            let remote = remote_by_path.get(&path);
             let previous = state.files.get(&path).cloned();
-            let remote_changed = remote.map(|meta| meta.remote_version.as_str())
-                != previous
-                    .as_ref()
-                    .and_then(|file| file.remote_version.as_deref());
+            let base = previous
+                .as_ref()
+                .and_then(|file| file.remote_version.as_deref());
+            // Local writes use the saved version as their compare-and-set precondition.
+            let remote = match &remote_by_path {
+                Some(files) => files.get(&path).map(String::as_str),
+                None => base,
+            };
+            let remote_changed = remote != base;
             let local_changed = match (&local, &previous) {
                 (Some(local), Some(previous)) => local.hash != previous.local_hash,
                 (Some(_), None) => true,
@@ -1170,6 +1184,9 @@ where
                 (Some(_), Some(_), _, false, true) | (None, Some(_), _, false, true) => {
                     Some((SyncProgressPhase::Pulling, "Downloading"))
                 }
+                (Some(_), Some(_), _, true, true) => {
+                    Some((SyncProgressPhase::Pulling, "Checking conflict for"))
+                }
                 (None, Some(_), Some(_), true, false) => {
                     Some((SyncProgressPhase::DeletingRemote, "Removing remote"))
                 }
@@ -1178,27 +1195,44 @@ where
                 }
                 _ => None,
             };
+            let file_work = operation.is_some();
+            let unchanged = !local_changed && !remote_changed;
+            let already_deleted = local.is_none() && remote.is_none();
             if let Some((phase, verb)) = operation {
+                show_count = true;
                 progress(SyncProgress {
+                    show_count,
                     operation: SyncProgressOperation::Sync,
                     phase,
-                    current: index,
+                    current: completed,
                     total,
                     path: Some(path.clone()),
                     detail: Some(format!("{verb} {}", path)),
                 });
             }
 
-            match (local, remote, previous, local_changed, remote_changed) {
-                (Some(local), _, previous, true, false) => {
+            match (
+                local,
+                remote,
+                previous.as_ref(),
+                local_changed,
+                remote_changed,
+            ) {
+                (Some(local), _, _, true, false) => {
                     let result = provider.push(PushFileRequest {
                         path: path.clone(),
                         content: local_bytes
                             .expect("changed local file was read before comparison"),
-                        base_remote_version: previous.and_then(|state| state.remote_version),
-                    })?;
+                        base_remote_version: base.map(str::to_owned),
+                    });
                     match result {
-                        PushResult::Accepted { remote_version, .. } => {
+                        Err(error)
+                            if local_paths.is_some() && base.is_some() && error.file_missing =>
+                        {
+                            insert_conflict(&mut state, &path, Some(local.hash), None);
+                        }
+                        Err(error) => return Err(error),
+                        Ok(PushResult::Accepted { remote_version, .. }) => {
                             pushed += 1;
                             state.conflicts.remove(&path);
                             state.files.insert(
@@ -1206,7 +1240,7 @@ where
                                 synced_state(Some(remote_version), &local, now),
                             );
                         }
-                        PushResult::Conflict { .. } => {
+                        Ok(PushResult::Conflict { .. }) => {
                             reconcile_file_conflict(root, provider, &mut state, &path, now)?;
                         }
                     }
@@ -1239,15 +1273,20 @@ where
                 (None, Some(remote), Some(_previous), true, false) => {
                     let result = provider.delete(DeleteFileRequest {
                         path: path.clone(),
-                        base_remote_version: Some(remote.remote_version.clone()),
-                    })?;
+                        base_remote_version: Some(remote.to_owned()),
+                    });
                     match result {
-                        PushResult::Accepted { .. } => {
+                        Err(error) if local_paths.is_some() && error.file_missing => {
+                            state.conflicts.remove(&path);
+                            state.files.remove(&path);
+                        }
+                        Err(error) => return Err(error),
+                        Ok(PushResult::Accepted { .. }) => {
                             deleted_remote += 1;
                             state.conflicts.remove(&path);
                             state.files.remove(&path);
                         }
-                        PushResult::Conflict { current } => {
+                        Ok(PushResult::Conflict { current }) => {
                             insert_conflict(&mut state, &path, None, Some(current.remote_version));
                         }
                     }
@@ -1272,11 +1311,11 @@ where
                 (Some(local), None, Some(_previous), true, true) => {
                     insert_conflict(&mut state, &path, Some(local.hash), None);
                 }
-                (Some(local), Some(remote), _previous, false, false) => {
+                (Some(local), Some(remote), _previous, false, false) if local_paths.is_none() => {
                     state.conflicts.remove(&path);
                     state.files.insert(
                         path.clone(),
-                        synced_state(Some(remote.remote_version.clone()), &local, now),
+                        synced_state(Some(remote.to_owned()), &local, now),
                     );
                 }
                 (None, None, Some(_previous), true, true)
@@ -1287,13 +1326,17 @@ where
                 _ => {}
             }
 
+            if file_work || unchanged || already_deleted {
+                completed += 1;
+            }
             progress(SyncProgress {
+                show_count,
                 operation: SyncProgressOperation::Sync,
                 phase: SyncProgressPhase::Comparing,
-                current: index + 1,
+                current: completed,
                 total,
                 path: Some(path.clone()),
-                detail: Some(format!("Processed {} of {total} files", index + 1)),
+                detail: Some(format!("Processed {completed} of {total} files")),
             });
         }
         Ok(())
@@ -1305,21 +1348,26 @@ where
         return Err(error);
     }
 
-    if !deferred && !cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+    if local_paths.is_none()
+        && !deferred
+        && !cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
         state.last_synced_at = Some(now);
     }
     state.last_error = None;
     let conflicts = state.conflicts.values().cloned().collect::<Vec<_>>();
     progress(SyncProgress {
+        show_count,
         operation: SyncProgressOperation::Sync,
         phase: SyncProgressPhase::Finalizing,
-        current: total,
+        current: completed,
         total,
         path: None,
         detail: Some("Finalizing sync".to_owned()),
     });
     write_sync_state(root, &state)?;
     Ok(SyncRunSummary {
+        deferred,
         pushed,
         pulled,
         deleted_local,
@@ -1430,6 +1478,7 @@ pub fn resolve_conflict(
     state.last_error = None;
     write_sync_state(root, &state)?;
     Ok(SyncRunSummary {
+        deferred: false,
         pushed: usize::from(matches!(resolution, SyncConflictResolution::UseLocal)),
         pulled: usize::from(using_remote && !deleting_local),
         deleted_local: usize::from(deleting_local),
@@ -1454,6 +1503,31 @@ fn sync_auth_path(root: &Path) -> PathBuf {
 
 fn sync_state_path(root: &Path) -> PathBuf {
     root.join(UNISEQ_DIR).join(SYNC_STATE_FILE_NAME)
+}
+
+fn file_write_response(
+    response: reqwest::blocking::Response,
+    operation: &str,
+    path: &str,
+) -> SyncResult<PushResult> {
+    let status = response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(SyncError::new_auth_expired("sync token expired"));
+    }
+    if !status.is_success() && status != reqwest::StatusCode::CONFLICT {
+        let mut error = SyncError::new(format!(
+            "remote {operation} failed for '{path}' with status {status}"
+        ));
+        if status == reqwest::StatusCode::NOT_FOUND {
+            // A workspace 404 must not be mistaken for an already-deleted file.
+            error.file_missing = response
+                .json::<serde_json::Value>()
+                .ok()
+                .is_some_and(|body| body["error"].as_str() == Some("File not found"));
+        }
+        return Err(error);
+    }
+    push_response_from_response(response)
 }
 
 fn push_response_from_response(response: reqwest::blocking::Response) -> SyncResult<PushResult> {
@@ -1614,6 +1688,18 @@ fn collect_local_file_entries(root: &Path) -> SyncResult<Vec<LocalFileEntry>> {
     collect_local_file_entries_inner(root, root, &mut entries)?;
     entries.sort_by(|left, right| left.remote_path.cmp(&right.remote_path));
     Ok(entries)
+}
+
+pub(crate) fn workspace_files_under(root: &Path, directory: &Path) -> SyncResult<Vec<PathBuf>> {
+    if !fs::symlink_metadata(directory)?.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    collect_local_file_entries_inner(root, directory, &mut entries)?;
+    entries
+        .into_iter()
+        .map(|entry| path_from_remote(&entry.remote_path))
+        .collect()
 }
 
 fn collect_local_file_entries_inner(
@@ -1961,8 +2047,8 @@ fn normalize_bearer_token(token: Option<String>) -> Option<String> {
 }
 
 pub enum SyncLoopMessage {
-    LocalWrite,
-    UserActivity,
+    LocalWrite(Vec<PathBuf>),
+    FocusChanged,
     Stop,
 }
 
@@ -1973,28 +2059,32 @@ pub fn run_sync_loop(
     rx: mpsc::Receiver<SyncLoopMessage>,
     cancelled: Arc<AtomicBool>,
 ) {
-    let min_interval = Duration::from_secs(5);
-    let max_interval = Duration::from_secs(80);
-    let mut interval = min_interval;
-    let mut last_sync_at = Instant::now() - min_interval; // treat as ready on first event
-    let mut activity_pending = false;
+    let check_interval = Duration::from_secs(5);
+    let state = app.state::<super::AppState>();
+    let window_focused = || state.window_focused.load(Ordering::Acquire);
+    let mut startup_pending = true;
+    let mut next_full_sync_at = Instant::now();
 
-    let run = || {
-        let Ok(guard) = sync_lock.try_lock() else {
-            return;
+    let mut pending_paths = BTreeSet::new();
+    let mut retry_local_at = None;
+    let run = |paths: Option<&BTreeSet<PathBuf>>| {
+        let Ok(_guard) = sync_lock.try_lock() else {
+            return None;
         };
-        let result = do_background_sync(&root, &app, &cancelled, |progress| {
+        let result = do_background_sync(&root, &app, &cancelled, paths, |progress| {
             let _ = app.emit(super::SYNC_PROGRESS_EVENT, &progress);
         });
-        drop(guard);
         if cancelled.load(Ordering::Acquire) {
-            return;
+            return Some(false);
         }
         let error = result
             .as_ref()
             .err()
             .map(|error| error.message().to_owned());
-        let status = result.unwrap_or_else(|_| sync_status(&root).ok());
+        let complete = result.as_ref().is_ok_and(|(_, deferred)| !deferred);
+        let status = result
+            .map(|(status, _)| status)
+            .unwrap_or_else(|_| sync_status(&root).ok());
         if let Some(mut status) = status {
             status.background_loop_running = true;
             let _ = app.emit("sync-status", &status);
@@ -2004,34 +2094,54 @@ pub fn run_sync_loop(
             BackgroundSyncFinished {
                 root: super::workspace_path_to_string(&root),
                 error,
+                full: paths.is_none(),
             },
         );
+        Some(complete)
     };
 
     while !cancelled.load(Ordering::Acquire) {
-        let timeout = (last_sync_at + interval).saturating_duration_since(Instant::now());
-
-        match rx.recv_timeout(timeout) {
-            Ok(SyncLoopMessage::LocalWrite) | Ok(SyncLoopMessage::UserActivity) => {
-                activity_pending = true;
-                if last_sync_at.elapsed() >= min_interval {
-                    run();
-                    last_sync_at = Instant::now();
-                    interval = min_interval;
-                    activity_pending = false;
+        let full_deadline = (startup_pending || window_focused()).then_some(next_full_sync_at);
+        let deadline = [full_deadline, retry_local_at].into_iter().flatten().min();
+        let message = match deadline {
+            Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match message {
+            Ok(SyncLoopMessage::LocalWrite(paths)) => {
+                pending_paths.extend(paths);
+                if retry_local_at.is_none() {
+                    retry_local_at = Some(Instant::now());
                 }
             }
             Ok(SyncLoopMessage::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                run();
-                last_sync_at = Instant::now();
-                interval = if activity_pending {
-                    min_interval
-                } else {
-                    (interval * 2).min(max_interval)
-                };
-                activity_pending = false;
+            Ok(SyncLoopMessage::FocusChanged) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+
+        // Check deadlines even when the receiver always has more write notifications.
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
+        let now = Instant::now();
+        if (startup_pending || window_focused()) && now >= next_full_sync_at {
+            next_full_sync_at = now + check_interval;
+            if run(None).is_some() {
+                startup_pending = false;
             }
+            let finished_at = Instant::now();
+            if finished_at >= next_full_sync_at {
+                next_full_sync_at = finished_at + check_interval;
+            }
+        }
+        if retry_local_at.is_some_and(|retry| Instant::now() >= retry) {
+            retry_local_at = match run(Some(&pending_paths)) {
+                Some(true) => {
+                    pending_paths.clear();
+                    None
+                }
+                Some(false) => Some(Instant::now() + Duration::from_secs(5)),
+                None => Some(Instant::now() + Duration::from_millis(500)),
+            };
         }
     }
 }
@@ -2040,19 +2150,21 @@ pub fn run_sync_loop(
 struct BackgroundSyncFinished {
     root: String,
     error: Option<String>,
+    full: bool,
 }
 
 fn do_background_sync<F>(
     root: &Path,
     app: &AppHandle,
     cancelled: &AtomicBool,
+    paths: Option<&BTreeSet<PathBuf>>,
     mut progress: F,
-) -> SyncResult<Option<SyncStatus>>
+) -> SyncResult<(Option<SyncStatus>, bool)>
 where
     F: FnMut(SyncProgress),
 {
     let Some(config) = read_sync_config(root)?.filter(|config| config.enabled) else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let secrets = read_sync_auth_secrets(root)?;
     let provider = HttpSyncProvider::new_workspace_with_auth(
@@ -2060,7 +2172,14 @@ where
         &config.remote_workspace_id,
         secrets.bearer_token.clone(),
     )?;
-    let result = match sync_open_workspace(root, &provider, app, Some(cancelled), &mut progress) {
+    let result = match sync_workspace_files(
+        root,
+        &provider,
+        Some(app),
+        Some(cancelled),
+        paths,
+        &mut progress,
+    ) {
         Err(error) if error.auth_expired && !cancelled.load(Ordering::Acquire) => {
             let new_secrets = refresh_supabase_auth(&config.sync_root_url, &secrets)?;
             write_sync_auth_secrets(root, &new_secrets)?;
@@ -2069,15 +2188,22 @@ where
                 &config.remote_workspace_id,
                 new_secrets.bearer_token,
             )?;
-            sync_open_workspace(root, &new_provider, app, Some(cancelled), progress)
+            sync_workspace_files(
+                root,
+                &new_provider,
+                Some(app),
+                Some(cancelled),
+                paths,
+                progress,
+            )
         }
         other => other,
     };
     match result {
-        Ok(summary) => Ok(Some(summary.status)),
+        Ok(summary) => Ok((Some(summary.status), summary.deferred)),
         Err(error) if error.remote_missing && !cancelled.load(Ordering::Acquire) => {
             clear_sync_metadata(root)?;
-            sync_status(root).map(Some)
+            sync_status(root).map(|status| (Some(status), false))
         }
         Err(error) => Err(error),
     }
@@ -2167,6 +2293,82 @@ mod tests {
 
     fn test_root(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("{name}-{}", now_unix_secs()))
+    }
+
+    #[test]
+    fn scoped_sync_pushes_only_the_saved_path_without_listing_remote_files() {
+        struct ScopedProvider;
+        impl SyncProvider for ScopedProvider {
+            fn list(&self) -> SyncResult<Vec<RemoteFileMeta>> {
+                panic!("a scoped write must not list the workspace");
+            }
+            fn pull(&self, _path: &str) -> SyncResult<RemoteFileBlob> {
+                panic!("an accepted write must not download the file");
+            }
+            fn push(&self, request: PushFileRequest) -> SyncResult<PushResult> {
+                assert_eq!(request.path, "pages/A.md");
+                assert_eq!(request.base_remote_version.as_deref(), Some("v1"));
+                assert_eq!(request.content, b"current");
+                Ok(PushResult::Accepted {
+                    remote_version: "v2".to_owned(),
+                    updated_at: None,
+                })
+            }
+            fn delete(&self, _request: DeleteFileRequest) -> SyncResult<PushResult> {
+                panic!("the selected file still exists");
+            }
+        }
+
+        let root = conflict_test_workspace("uniseq-scope-push", b"current", Some(b"previous"));
+        fs::write(root.join("pages/Unrelated.md"), b"other local edit").unwrap();
+        let paths = BTreeSet::from([PathBuf::from("pages/A.md")]);
+        let summary =
+            sync_workspace_files(&root, &ScopedProvider, None, None, Some(&paths), |_| {}).unwrap();
+        assert_eq!(summary.pushed, 1);
+        let state = read_sync_state(&root).unwrap();
+        assert_eq!(
+            state.files["pages/A.md"].remote_version.as_deref(),
+            Some("v2")
+        );
+        assert!(!state.files.contains_key("pages/Unrelated.md"));
+        assert_eq!(state.last_synced_at, None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sync_counter_starts_with_unchanged_paths_and_stays_hidden_without_file_work() {
+        let root =
+            conflict_test_workspace("uniseq-scope-progress", b"unchanged", Some(b"unchanged"));
+        fs::write(root.join("pages/B.md"), b"deleted remotely").unwrap();
+        let mut state = read_sync_state(&root).unwrap();
+        state.files.insert(
+            "pages/B.md".to_owned(),
+            synced_state(
+                Some("v1".to_owned()),
+                &LocalFileMeta::from_bytes(b"deleted remotely"),
+                0,
+            ),
+        );
+        write_sync_state(&root, &state).unwrap();
+
+        let provider = MockProvider {
+            list_result: Ok(vec![RemoteFileMeta {
+                path: "pages/A.md".to_owned(),
+                remote_version: "v1".to_owned(),
+                size: 9,
+                updated_at: None,
+            }]),
+        };
+        let mut progress = Vec::new();
+        sync_once_with_progress(&root, &provider, |event| progress.push(event)).unwrap();
+        let first_count = progress.iter().find(|event| event.show_count).unwrap();
+        assert_eq!(first_count.phase, SyncProgressPhase::DeletingLocal);
+        assert_eq!((first_count.current, first_count.total), (1, 2));
+
+        progress.clear();
+        sync_once_with_progress(&root, &provider, |event| progress.push(event)).unwrap();
+        assert!(progress.iter().all(|event| !event.show_count));
+        fs::remove_dir_all(root).unwrap();
     }
 
     struct FileProvider {

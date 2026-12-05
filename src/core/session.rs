@@ -288,6 +288,13 @@ impl WorkspaceSession {
     }
 
     pub fn apply_page_create(&self, request: PageCreate) -> Result<(), CoreError> {
+        self.apply_page_create_with_paths(request).map(|_| ())
+    }
+
+    pub fn apply_page_create_with_paths(
+        &self,
+        request: PageCreate,
+    ) -> Result<Vec<PathBuf>, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -297,6 +304,14 @@ impl WorkspaceSession {
     }
 
     pub fn apply_page_delete_subtree(&self, request: PageDeleteSubtree) -> Result<(), CoreError> {
+        self.apply_page_delete_subtree_with_paths(request)
+            .map(|_| ())
+    }
+
+    pub fn apply_page_delete_subtree_with_paths(
+        &self,
+        request: PageDeleteSubtree,
+    ) -> Result<Vec<PathBuf>, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -306,6 +321,13 @@ impl WorkspaceSession {
     }
 
     pub fn apply_page_rename(&self, request: PageRename) -> Result<(), CoreError> {
+        self.apply_page_rename_with_paths(request).map(|_| ())
+    }
+
+    pub fn apply_page_rename_with_paths(
+        &self,
+        request: PageRename,
+    ) -> Result<Vec<PathBuf>, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -315,6 +337,13 @@ impl WorkspaceSession {
     }
 
     pub fn apply_page_merge(&self, request: PageMerge) -> Result<(), CoreError> {
+        self.apply_page_merge_with_paths(request).map(|_| ())
+    }
+
+    pub fn apply_page_merge_with_paths(
+        &self,
+        request: PageMerge,
+    ) -> Result<Vec<PathBuf>, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -324,6 +353,10 @@ impl WorkspaceSession {
     }
 
     pub fn apply_page_move(&self, request: PageMove) -> Result<(), CoreError> {
+        self.apply_page_move_with_paths(request).map(|_| ())
+    }
+
+    pub fn apply_page_move_with_paths(&self, request: PageMove) -> Result<Vec<PathBuf>, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -333,6 +366,14 @@ impl WorkspaceSession {
     }
 
     pub fn apply_stream_page_create(&self, request: StreamPageCreate) -> Result<(), CoreError> {
+        self.apply_stream_page_create_with_paths(request)
+            .map(|_| ())
+    }
+
+    pub fn apply_stream_page_create_with_paths(
+        &self,
+        request: StreamPageCreate,
+    ) -> Result<Vec<PathBuf>, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -342,6 +383,14 @@ impl WorkspaceSession {
     }
 
     pub fn apply_stream_page_delete(&self, request: StreamPageDelete) -> Result<(), CoreError> {
+        self.apply_stream_page_delete_with_paths(request)
+            .map(|_| ())
+    }
+
+    pub fn apply_stream_page_delete_with_paths(
+        &self,
+        request: StreamPageDelete,
+    ) -> Result<Vec<PathBuf>, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -686,12 +735,16 @@ impl WorkspaceSessionState {
     fn apply_incremental_write(
         &mut self,
         write: impl FnOnce(&Path, &mut WorkspaceCache) -> Result<IncrementalWorkspaceUpdate, CoreError>,
-    ) -> Result<(), CoreError> {
+    ) -> Result<Vec<PathBuf>, CoreError> {
         let update = write(&self.root, &mut self.cache)?;
         self.apply_incremental_snapshot_update(&update)?;
         self.emit_incremental_update_events(&update);
         self.last_watch_error = None;
-        Ok(())
+        Ok(update
+            .written_paths
+            .into_iter()
+            .chain(update.deleted_paths)
+            .collect())
     }
 
     fn apply_incremental_fs_update(
