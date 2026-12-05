@@ -4,7 +4,10 @@
   "version": "0.1.13",
   "identifier": "com.seildancer.uniseq",
   "build": {
-    "beforeDevCommand": "npm --prefix web run dev -- --host 0.0.0.0 --port 1420",
+    "beforeDevCommand": {
+      "script": "npm run dev -- --host 0.0.0.0 --port 1420",
+      "cwd": "../web"
+    },
     "beforeBuildCommand": "npm --prefix ../web run build",
     "devUrl": "http://localhost:1420",
     "frontendDist": "../web/dist"
