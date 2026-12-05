@@ -40,6 +40,7 @@ const AI_MEMORY_TARGET_WORDS: usize = 1_500;
 struct AppState {
     controller: Mutex<WorkspaceController>,
     sync_lock: Arc<Mutex<()>>,
+    window_focused: AtomicBool,
     sync_editors: Mutex<sync_editor::SyncEditors>,
     ai_requests: Mutex<BTreeMap<String, tokio::sync::watch::Sender<bool>>>,
     ai_history_lock: Arc<Mutex<()>>,
@@ -694,19 +695,25 @@ impl WorkspaceController {
                 let PageLocation::Stream { stream_name } = page_id.location().clone() else {
                     unreachable!("stream-backed page ids must expose stream locations");
                 };
-                session
-                    .apply_stream_page_create(StreamPageCreate {
+                let paths = session
+                    .apply_stream_page_create_with_paths(StreamPageCreate {
                         stream_name,
                         date_name: page_id.leaf_name().clone(),
                     })
                     .map_err(ErrorDto::from)?;
+                self.notify_local_write(paths);
                 session.write_and_reparse(&page_id, text, None)
             }
             Err(error) => Err(error),
         }
         .map(PageContentDto::from)
         .map_err(ErrorDto::from);
-        self.finish_local_mutation(result)
+        if result.is_ok()
+            && let Ok(page) = session.page_summary(&page_id)
+        {
+            self.notify_local_write(vec![page.workspace_path]);
+        }
+        result
     }
 
     fn create_stream_page(
@@ -723,18 +730,18 @@ impl WorkspaceController {
         let page_id = PageId::stream(stream_name.clone(), date_name.clone())
             .map_err(CoreError::from)
             .map_err(ErrorDto::from)?;
-        self.session()?
-            .apply_stream_page_create(StreamPageCreate {
+        let paths = self
+            .session()?
+            .apply_stream_page_create_with_paths(StreamPageCreate {
                 stream_name,
                 date_name,
             })
             .map_err(ErrorDto::from)?;
-        let result = self
-            .session()?
+        self.notify_local_write(paths);
+        self.session()?
             .page_summary(&page_id)
             .map(PageSummaryDto::from)
-            .map_err(ErrorDto::from);
-        self.finish_local_mutation(result)
+            .map_err(ErrorDto::from)
     }
 
     fn delete_stream_page(&self, stream_name: String, date_name: String) -> CommandResult<()> {
@@ -744,14 +751,15 @@ impl WorkspaceController {
         let date_name = PageName::new(&date_name)
             .map_err(CoreError::from)
             .map_err(ErrorDto::from)?;
-        let result = self
+        let paths = self
             .session()?
-            .apply_stream_page_delete(StreamPageDelete {
+            .apply_stream_page_delete_with_paths(StreamPageDelete {
                 stream_name,
                 date_name,
             })
-            .map_err(ErrorDto::from);
-        self.finish_local_mutation(result)
+            .map_err(ErrorDto::from)?;
+        self.notify_local_write(paths);
+        Ok(())
     }
 
     fn delete_stream(&self, stream_name: String) -> CommandResult<DeleteStreamResultDto> {
@@ -761,6 +769,7 @@ impl WorkspaceController {
 
         let all_pages = self.session()?.all_pages();
         let mut deleted_count = 0;
+        let mut paths = Vec::new();
 
         for page in &all_pages {
             let page_stream_name = match &page.location {
@@ -771,17 +780,16 @@ impl WorkspaceController {
                 continue;
             }
             let date_name_str = page.page_id.leaf_name().as_str().to_owned();
-            if let Ok(date_name) = PageName::new(&date_name_str) {
-                if self
-                    .session()?
-                    .apply_stream_page_delete(StreamPageDelete {
-                        stream_name: stream_name_parsed.clone(),
-                        date_name,
-                    })
-                    .is_ok()
-                {
-                    deleted_count += 1;
-                }
+            if let Ok(date_name) = PageName::new(&date_name_str)
+                && let Ok(deleted) =
+                    self.session()?
+                        .apply_stream_page_delete_with_paths(StreamPageDelete {
+                            stream_name: stream_name_parsed.clone(),
+                            date_name,
+                        })
+            {
+                paths.extend(deleted);
+                deleted_count += 1;
             }
         }
 
@@ -789,10 +797,10 @@ impl WorkspaceController {
         let stream_dir = workspace_root.join(stream_name_parsed.as_str());
         let _ = fs::remove_dir(&stream_dir);
 
-        let result = Ok(DeleteStreamResultDto {
+        self.notify_local_write(paths);
+        Ok(DeleteStreamResultDto {
             deleted_page_count: deleted_count,
-        });
-        self.finish_local_mutation(result)
+        })
     }
 
     fn rename_stream(&mut self, stream_name: String, new_stream_name: String) -> CommandResult<()> {
@@ -815,15 +823,30 @@ impl WorkspaceController {
             return Err(ErrorDto::from(CoreError::DestinationPageExists));
         }
 
+        let paths = if self.sync_loop_running() {
+            sync::workspace_files_under(&workspace_root, &source_dir).map_err(ErrorDto::from)?
+        } else {
+            Vec::new()
+        };
         fs::rename(&source_dir, &target_dir)
             .map_err(|error| ErrorDto::from(CoreError::io(&source_dir, &error)))?;
-        let result = self.reopen_workspace();
-        self.finish_local_mutation(result)
+        let changed = paths
+            .into_iter()
+            .flat_map(|path| {
+                let mut components = path.components();
+                components.next();
+                let moved = Path::new(new_stream_name.as_str()).join(components.as_path());
+                [path, moved]
+            })
+            .collect();
+        self.notify_local_write(changed);
+        self.reopen_workspace()
     }
 
     fn cleanup_empty_stream_pages(&self, older_than_days: u64) -> CommandResult<CleanupResultDto> {
         let all_pages = self.session()?.all_pages();
         let mut removed_page_ids = Vec::new();
+        let mut paths = Vec::new();
 
         for page_summary in all_pages {
             let stream_name = match &page_summary.location {
@@ -852,20 +875,20 @@ impl WorkspaceController {
                 Ok(n) => n,
                 Err(_) => continue,
             };
-            if self
-                .session()?
-                .apply_stream_page_delete(StreamPageDelete {
-                    stream_name,
-                    date_name,
-                })
-                .is_ok()
+            if let Ok(deleted) =
+                self.session()?
+                    .apply_stream_page_delete_with_paths(StreamPageDelete {
+                        stream_name,
+                        date_name,
+                    })
             {
+                paths.extend(deleted);
                 removed_page_ids.push(page_id_to_string(&page_summary.page_id));
             }
         }
 
-        let result = Ok(CleanupResultDto { removed_page_ids });
-        self.finish_local_mutation(result)
+        self.notify_local_write(paths);
+        Ok(CleanupResultDto { removed_page_ids })
     }
 
     fn refresh_stream_workspace(&self, older_than_days: u64) -> CommandResult<CleanupResultDto> {
@@ -875,11 +898,12 @@ impl WorkspaceController {
     fn create_page(&self, page_id: String) -> CommandResult<()> {
         let page_id =
             parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
-        let result = self
+        let paths = self
             .session()?
-            .apply_page_create(PageCreate { page_id })
-            .map_err(ErrorDto::from);
-        self.finish_local_mutation(result)
+            .apply_page_create_with_paths(PageCreate { page_id })
+            .map_err(ErrorDto::from)?;
+        self.notify_local_write(paths);
+        Ok(())
     }
 
     fn save_ai_chat_note(&self, page_id: String, text: String) -> CommandResult<()> {
@@ -906,17 +930,15 @@ impl WorkspaceController {
             parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
         let new_leaf_name = PageName::new(&new_title).map_err(CoreError::from)?;
         let target_page_id = renamed_page_id_string(&page_id, &new_leaf_name);
-        self.session()?
-            .apply_page_rename(PageRename {
+        let paths = self
+            .session()?
+            .apply_page_rename_with_paths(PageRename {
                 source_page_id: page_id.clone(),
                 new_leaf_name,
             })
             .map_err(ErrorDto::from)?;
-        self.finish_local_mutation(self.remap_page_order_subtree(
-            app,
-            &page_id_to_string(&page_id),
-            &target_page_id,
-        ))
+        self.notify_local_write(paths);
+        self.remap_page_order_subtree(app, &page_id_to_string(&page_id), &target_page_id)
     }
 
     fn move_page(
@@ -932,30 +954,28 @@ impl WorkspaceController {
             None => None,
         };
         let target_page_id = moved_page_id_string(&page_id, destination_parent_page_id.as_ref());
-        self.session()?
-            .apply_page_move(PageMove {
+        let paths = self
+            .session()?
+            .apply_page_move_with_paths(PageMove {
                 source_page_id: page_id.clone(),
                 destination_parent_page_id,
             })
             .map_err(ErrorDto::from)?;
-        self.finish_local_mutation(self.remap_page_order_subtree(
-            app,
-            &page_id_to_string(&page_id),
-            &target_page_id,
-        ))
+        self.notify_local_write(paths);
+        self.remap_page_order_subtree(app, &page_id_to_string(&page_id), &target_page_id)
     }
 
     fn delete_page(&self, app: &AppHandle, page_id: String) -> CommandResult<()> {
         let page_id =
             parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
-        self.session()?
-            .apply_page_delete_subtree(PageDeleteSubtree {
+        let paths = self
+            .session()?
+            .apply_page_delete_subtree_with_paths(PageDeleteSubtree {
                 page_id: page_id.clone(),
             })
             .map_err(ErrorDto::from)?;
-        self.finish_local_mutation(
-            self.remove_page_order_subtree(app, &page_id_to_string(&page_id)),
-        )
+        self.notify_local_write(paths);
+        self.remove_page_order_subtree(app, &page_id_to_string(&page_id))
     }
 
     fn merge_page(
@@ -968,15 +988,15 @@ impl WorkspaceController {
             .map_err(|_| ErrorDto::invalid_page_id(&source_page_id))?;
         let target_page_id = parse_page_id_input(&target_page_id)
             .map_err(|_| ErrorDto::invalid_page_id(&target_page_id))?;
-        self.session()?
-            .apply_page_merge(PageMerge {
+        let paths = self
+            .session()?
+            .apply_page_merge_with_paths(PageMerge {
                 source_page_id: source_page_id.clone(),
                 target_page_id,
             })
             .map_err(ErrorDto::from)?;
-        self.finish_local_mutation(
-            self.remove_page_order_subtree(app, &page_id_to_string(&source_page_id)),
-        )
+        self.notify_local_write(paths);
+        self.remove_page_order_subtree(app, &page_id_to_string(&source_page_id))
     }
 
     fn set_page_sibling_order(
@@ -1014,8 +1034,7 @@ impl WorkspaceController {
             ordered_child_page_ids,
         );
         workspace_order = normalize_workspace_page_order(&workspace_order, &pages);
-        let result = write_workspace_page_order(&workspace_root, &workspace_order);
-        self.finish_local_mutation(result)
+        self.save_page_order(&workspace_root, &workspace_order)
     }
 
     fn page_incoming_refs(&self, page_id: String) -> CommandResult<Vec<IncomingPageRefDto>> {
@@ -1059,12 +1078,17 @@ impl WorkspaceController {
         replacement_markdown: String,
     ) -> CommandResult<BlockSnapshotDto> {
         let handle = BlockHandle::try_from(handle)?;
-        let result = self
-            .session()?
+        let session = self.session()?;
+        let result = session
             .write_block_markdown(&handle, replacement_markdown)
             .map(BlockSnapshotDto::from)
             .map_err(ErrorDto::from);
-        self.finish_local_mutation(result)
+        if result.is_ok()
+            && let Ok(page) = session.page_summary(&handle.source_page_id)
+        {
+            self.notify_local_write(vec![page.workspace_path]);
+        }
+        result
     }
 
     fn drain_workspace_events(&self) -> CommandResult<Vec<WorkspaceEventDto>> {
@@ -1205,23 +1229,12 @@ impl WorkspaceController {
         self.sync_loop = None;
     }
 
-    fn notify_local_write(&self) {
-        if let Some(loop_) = &self.sync_loop {
-            let _ = loop_.sender.send(sync::SyncLoopMessage::LocalWrite);
+    fn notify_local_write(&self, paths: Vec<PathBuf>) {
+        if !paths.is_empty()
+            && let Some(loop_) = &self.sync_loop
+        {
+            let _ = loop_.sender.send(sync::SyncLoopMessage::LocalWrite(paths));
         }
-    }
-
-    fn notify_user_activity(&self) {
-        if let Some(loop_) = &self.sync_loop {
-            let _ = loop_.sender.send(sync::SyncLoopMessage::UserActivity);
-        }
-    }
-
-    fn finish_local_mutation<T>(&self, result: CommandResult<T>) -> CommandResult<T> {
-        if result.is_ok() {
-            self.notify_local_write();
-        }
-        result
     }
 
     fn sync_loop_running(&self) -> bool {
@@ -1267,7 +1280,7 @@ impl WorkspaceController {
         let mut workspace_order = read_workspace_page_order(app, &workspace_root)?;
         remap_workspace_page_order_subtree(&mut workspace_order, source_page_id, target_page_id);
         workspace_order = normalize_workspace_page_order(&workspace_order, &pages);
-        write_workspace_page_order(&workspace_root, &workspace_order)
+        self.save_page_order(&workspace_root, &workspace_order)
     }
 
     fn remove_page_order_subtree(
@@ -1280,7 +1293,13 @@ impl WorkspaceController {
         let mut workspace_order = read_workspace_page_order(app, &workspace_root)?;
         remove_workspace_page_order_subtree(&mut workspace_order, source_page_id);
         workspace_order = normalize_workspace_page_order(&workspace_order, &pages);
-        write_workspace_page_order(&workspace_root, &workspace_order)
+        self.save_page_order(&workspace_root, &workspace_order)
+    }
+
+    fn save_page_order(&self, root: &Path, order: &WorkspacePageOrder) -> CommandResult<()> {
+        write_workspace_page_order(root, order)?;
+        self.notify_local_write(vec![Path::new("uniseq").join(PAGE_ORDER_FILE_NAME)]);
+        Ok(())
     }
 }
 
@@ -2114,6 +2133,7 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
             Err(std::sync::TryLockError::WouldBlock) => {
                 wait_ticks += 1;
                 let progress = sync::SyncProgress {
+                    show_count: false,
                     operation: sync::SyncProgressOperation::Sync,
                     phase: sync::SyncProgressPhase::Waiting,
                     current: 0,
@@ -2178,6 +2198,7 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
                 Err(error) if error.remote_missing => {
                     sync::clear_sync_metadata(&workspace_root).map_err(ErrorDto::from)?;
                     sync::SyncRunSummary {
+                        deferred: false,
                         pushed: 0,
                         pulled: 0,
                         deleted_local: 0,
@@ -2192,6 +2213,7 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
         Err(error) if error.remote_missing => {
             sync::clear_sync_metadata(&workspace_root).map_err(ErrorDto::from)?;
             sync::SyncRunSummary {
+                deferred: false,
                 pushed: 0,
                 pulled: 0,
                 deleted_local: 0,
@@ -2555,11 +2577,6 @@ async fn run_ai_chat(
         session: AiChatSessionDto::from_session(session, session_is_private),
         stopped,
     })
-}
-
-#[tauri::command]
-fn notify_user_activity(state: State<'_, AppState>) {
-    state.controller.lock().unwrap().notify_user_activity();
 }
 
 #[tauri::command]
@@ -3010,6 +3027,11 @@ pub fn run() {
         .plugin(tauri_plugin_os::init())
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
+            if let Some(window) = app.get_webview_window("main") {
+                app.state::<AppState>()
+                    .window_focused
+                    .store(window.is_focused().unwrap_or(false), Ordering::Release);
+            }
             let handle = app.handle().clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
@@ -3019,6 +3041,17 @@ pub fn run() {
             Ok(())
         })
         .manage(AppState::default())
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::Focused(focused) = event
+            {
+                let state = window.state::<AppState>();
+                state.window_focused.store(*focused, Ordering::Release);
+                if let Some(sync_loop) = &state.controller.lock().unwrap().sync_loop {
+                    let _ = sync_loop.sender.send(sync::SyncLoopMessage::FocusChanged);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             open_workspace,
             create_workspace,
@@ -3051,7 +3084,6 @@ pub fn run() {
             ai_chat,
             stop_ai_chat,
             save_ai_chat_note,
-            notify_user_activity,
             sync_conflict_detail,
             resolve_sync_conflict,
             all_pages,
