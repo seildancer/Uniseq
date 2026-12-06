@@ -1144,12 +1144,6 @@ h2 {
   display: none;
 }
 
-.sync-editor-status {
-  display: block;
-  color: var(--muted);
-  font-size: 12px;
-}
-
 .workspace-sidebar-chrome {
   min-height: 48px;
   background: var(--panel);

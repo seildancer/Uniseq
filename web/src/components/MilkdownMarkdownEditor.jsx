@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 import { Editor, rootCtx, defaultValueCtx, editorViewCtx, editorViewOptionsCtx, prosePluginsCtx, remarkPluginsCtx, remarkStringifyOptionsCtx, serializerCtx } from "@milkdown/core";
 import { commonmark } from "@milkdown/preset-commonmark";
 import { gfm } from "@milkdown/preset-gfm";
@@ -19,7 +19,7 @@ import AutocompleteEditor from "./Autocomplete";
 import { WorkspaceContext } from "../WorkspaceContext.js";
 import { toEditorMarkdown } from "../utils/imageMarkdown.js";
 import { useSyncEditorPersistence } from "../hooks/useSyncEditorPersistence";
-import { canEditSyncFile, isSyncFileLocked, subscribeToSyncFileLocks } from "../utils/syncFileLock";
+import { canEditSyncFile, subscribeToSyncFileLocks } from "../utils/syncFileLock";
 import { isExternalEditorDocument } from "../hooks/applyExternalEditorText";
 
 function MilkdownMarkdownEditorInner({
@@ -39,10 +39,6 @@ function MilkdownMarkdownEditorInner({
   const editable = () => canEditSyncFile(workspaceRoot, syncPageId);
   const editableRef = useRef(editable);
   editableRef.current = editable;
-  const isLocked = useSyncExternalStore(
-    subscribeToSyncFileLocks,
-    () => isSyncFileLocked(workspaceRoot, syncPageId),
-  );
   const reportedDocument = useRef(null);
   const navigateRef = useRef(onNavigate);
   const pagesRef = useRef(pages);
@@ -165,7 +161,6 @@ function MilkdownMarkdownEditorInner({
 
   return (
     <AutocompleteEditor get={get} pages={pages} className={className} onFocusChange={onFocusChange}>
-      {isLocked ? <span className="sync-editor-status" role="status">Syncing · Read-only</span> : null}
       <Milkdown />
     </AutocompleteEditor>
   );
