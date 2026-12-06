@@ -778,11 +778,17 @@ function WindowBackIcon() {
   );
 }
 
-function WindowAiIcon() {
+function WindowAiIcon({ open }) {
   return (
     <svg className="window-control-icon" viewBox="0 0 16 16" aria-hidden="true">
-      <path d="M8 1.8 9.2 5l3.2 1.2L9.2 7.4 8 10.6 6.8 7.4 3.6 6.2 6.8 5 8 1.8Z" />
-      <path d="M12.4 9.4 13 11l1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6Z" />
+      {open ? (
+        <path d="M7 3.5 2.5 8 7 12.5M3 8h10.5" />
+      ) : (
+        <>
+          <path d="M8 1.8 9.2 5l3.2 1.2L9.2 7.4 8 10.6 6.8 7.4 3.6 6.2 6.8 5 8 1.8Z" />
+          <path d="M12.4 9.4 13 11l1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6.6-1.6Z" />
+        </>
+      )}
     </svg>
   );
 }
@@ -905,9 +911,13 @@ export default function App() {
   }, []);
   const [aiChatModels, setAiChatModels] = useState(() => readCachedAiChatModels(localStorage));
   const [aiChatModelError, setAiChatModelError] = useState("");
+  const [aiModelRefresh, setAiModelRefresh] = useState(0);
+  const [aiHistoryState, setAiHistoryState] = useState("loading");
+  const aiHistoryRequestRef = useRef(0);
   const aiChatModelRequestRef = useRef(null);
   useEffect(() => {
     if (!aiChat.apiKey) return;
+    setAiChatModelError("");
     const request = invoke("list_ai_chat_models");
     aiChatModelRequestRef.current = request;
     request
@@ -922,7 +932,7 @@ export default function App() {
         setAiChatModelError("Could not refresh OpenAI models.");
       });
     return () => { aiChatModelRequestRef.current = null; };
-  }, [aiChat.apiKey]);
+  }, [aiChat.apiKey, aiModelRefresh]);
   const aiChatModel = resolveAiChatModel(aiChat.model, aiChatModels ?? []);
   const [loadedPageId, setLoadedPageId] = useState(null);
   const [startupError, setStartupError] = useState(null);
@@ -957,6 +967,57 @@ export default function App() {
   const [editorRenameValue, setEditorRenameValue] = useState("");
   const [moveTarget, setMoveTarget] = useState("");
   const [dragState, setDragState] = useState(null);
+  const [aiSplitRequested, setAiSplitRequested] = useState(false);
+  const [aiWorkspaceWidth, setAiWorkspaceWidth] = useState(0);
+  const [aiPreferredWidth, setAiPreferredWidth] = useState(() => {
+    const width = Number(localStorage.getItem("aiChatSplitWidth"));
+    return Number.isFinite(width) && width >= 320 ? width : 0;
+  });
+  const aiWorkspaceBodyRef = useRef(null);
+  const canSplitAi = !isMobile && aiWorkspaceWidth >= 770;
+  const aiSplit = aiChat.isOpen && aiSplitRequested && canSplitAi;
+  const aiMaxWidth = Math.max(320, aiWorkspaceWidth - 450);
+  const aiSplitWidth = Math.min(aiMaxWidth, Math.max(320, aiPreferredWidth || Math.round(aiWorkspaceWidth * 0.4)));
+
+  function resizeAiChat(width) {
+    setAiPreferredWidth(Math.min(aiMaxWidth, Math.max(320, Math.round(width))));
+  }
+
+  useEffect(() => {
+    if (aiPreferredWidth) localStorage.setItem("aiChatSplitWidth", String(aiPreferredWidth));
+  }, [aiPreferredWidth]);
+
+  useLayoutEffect(() => {
+    if (!aiChat.isOpen || isMobile) return;
+    const body = aiWorkspaceBodyRef.current;
+    const sidebar = body?.querySelector(":scope > .workspace-sidebar");
+    if (!body || !sidebar) return;
+    function measure() {
+      const reserved = sidebar.getBoundingClientRect().width;
+      setAiWorkspaceWidth(Math.floor(body.clientWidth - reserved - 12));
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    observer.observe(sidebar);
+    measure();
+    return () => observer.disconnect();
+  }, [aiChat.isOpen, isMobile, mode]);
+
+  useEffect(() => {
+    if (!aiChat.isOpen || !isMobile) return;
+    const token = crypto.randomUUID();
+    history.pushState({ ...history.state, uniseqChat: token }, "");
+    function back() {
+      setAiSplitRequested(false);
+      setAiChat((current) => ({ ...current, isOpen: false }));
+    }
+    window.addEventListener("popstate", back);
+    return () => {
+      window.removeEventListener("popstate", back);
+      if (history.state?.uniseqChat === token) history.back();
+    };
+  }, [aiChat.isOpen, isMobile]);
+
   const [windowIsMaximized, setWindowIsMaximized] = useState(false);
   const startupSyncRootRef = useRef(null);
   const [showDesktopWindowControls] = useState(() => {
@@ -1253,6 +1314,7 @@ export default function App() {
   }
 
   function handleNavigateBack() {
+    if (aiChat.isOpen && !aiSplit) handleCloseAiChat();
     setSelectionHistoryState((current) => (
       current.index === 0
         ? current
@@ -1262,6 +1324,7 @@ export default function App() {
   }
 
   function handleNavigateForward() {
+    if (aiChat.isOpen && !aiSplit) handleCloseAiChat();
     setSelectionHistoryState((current) => (
       current.index >= current.entries.length - 1
         ? current
@@ -1271,18 +1334,23 @@ export default function App() {
   }
 
   async function refreshAiChatSessions() {
+    const seq = ++aiHistoryRequestRef.current;
+    setAiHistoryState("loading");
     try {
       const sessions = await invoke("list_ai_chat_sessions");
+      if (seq !== aiHistoryRequestRef.current) return;
+      setAiHistoryState("ready");
       setAiChat((current) => ({
         ...current,
         sessions: Array.isArray(sessions) ? sessions : [],
       }));
     } catch {
-      // Session listing is non-critical; keep the active chat usable.
+      if (seq === aiHistoryRequestRef.current) setAiHistoryState("error");
     }
   }
 
   function handleCloseAiChat() {
+    setAiSplitRequested(false);
     setAiChat((current) => ({ ...current, isOpen: false }));
   }
 
@@ -1369,6 +1437,10 @@ export default function App() {
   }
 
   async function handleOpenAiChat() {
+    if (isMobile && (aiChat.contextSpec || aiChat.sessionId)) {
+      setAiChat((current) => ({ ...current, isOpen: true }));
+      return;
+    }
     if (shouldStartAiChatForSelection(aiChat, selection, dualStreamNames)) {
       if (aiChatRequestRef.current) {
         setAiChat((current) => ({ ...current, isOpen: true, loadingSession: true }));
@@ -1459,10 +1531,6 @@ export default function App() {
     if (!sessionId || aiChat.loadingSession || aiChatRequestRef.current) {
       return;
     }
-    if (!window.confirm("Delete this chat transcript? Workspace memory is kept.")) {
-      return;
-    }
-
     const isDeletingActiveSession = sessionId === aiChat.sessionId && !aiChat.isPrivate;
     if (isDeletingActiveSession) {
       aiChatOpenSeqRef.current += 1;
@@ -1587,13 +1655,17 @@ export default function App() {
     try {
       await invoke("save_ai_chat_note", { pageId, text: content });
       await loadWorkspaceLists();
-      showNotice(`Saved to ${pageId.replace(/^pages:/, "")}`, "ai_chat_saved");
+      return pageId;
     } catch (error) {
       throw new Error(formatError(normalizeError(error)));
     }
   }
 
-  function renderWindowControls({ showWorkspaceControls = true } = {}) {
+  function renderWindowControls({
+    showWorkspaceControls = true,
+    showAiToggle = false,
+    nativeButtons = showDesktopWindowControls,
+  } = {}) {
     const canNavigateBack = selectionHistoryState.index > 0;
     const canNavigateForward = selectionHistoryState.index < selectionHistoryState.entries.length - 1;
 
@@ -1626,17 +1698,6 @@ export default function App() {
               </button>
             ) : null}
             <button
-              className={`window-control-button${aiChat.isOpen ? " window-control-button--active" : ""}`}
-              type="button"
-              aria-label={aiChat.isOpen ? "Close AI chat" : "Open AI chat"}
-              title={aiChat.isOpen ? "Close AI chat" : "Open AI chat"}
-              aria-expanded={aiChat.isOpen}
-              aria-controls="ai-chat-panel"
-              onClick={() => aiChat.isOpen ? handleCloseAiChat() : void handleOpenAiChat()}
-            >
-              <WindowAiIcon />
-            </button>
-            <button
               className="window-control-button"
               type="button"
               aria-label="Go back"
@@ -1658,7 +1719,20 @@ export default function App() {
             </button>
           </>
         ) : null}
-        {showDesktopWindowControls ? (
+        {showAiToggle && (
+          <button
+            className={`window-control-button${aiChat.isOpen ? " window-control-button--active" : ""}`}
+            type="button"
+            aria-label={aiChat.isOpen ? "Close AI chat" : "Open AI chat"}
+            title={aiChat.isOpen ? "Back to notes" : "Open AI chat"}
+            aria-expanded={aiChat.isOpen}
+            aria-controls={aiChat.isOpen ? "ai-chat-panel" : undefined}
+            onClick={() => aiChat.isOpen ? handleCloseAiChat() : void handleOpenAiChat()}
+          >
+            <WindowAiIcon open={aiChat.isOpen} />
+          </button>
+        )}
+        {nativeButtons ? (
           <>
             <button className="window-control-button" type="button" aria-label="Minimize window" onClick={handleMinimizeWindow}>
               <WindowMinimizeIcon />
@@ -2247,6 +2321,7 @@ export default function App() {
       suppressPageClickRef.current = false;
       return;
     }
+    if (aiChat.isOpen && !aiSplit) handleCloseAiChat();
     pushSelection({ kind: "page", pageId });
     setActionError(null);
     if (isMobile) setSidebarCollapsed(true);
@@ -2302,6 +2377,7 @@ export default function App() {
 
   function handleSelectStreamDual(dateName) {
     setLastStreamDate(dateName);
+    if (aiChat.isOpen && !aiSplit) handleCloseAiChat();
     pushSelection({ kind: "stream_dual", dateName });
     setActionError(null);
     void refreshStreamWorkspace();
@@ -2310,6 +2386,7 @@ export default function App() {
 
   function handleSelectStreamSingle(streamName, dateName) {
     setLastStreamDate(dateName);
+    if (aiChat.isOpen && !aiSplit) handleCloseAiChat();
     pushSelection({ kind: "stream_single", streamName, dateName });
     setActionError(null);
     void refreshStreamWorkspace();
@@ -4300,7 +4377,7 @@ export default function App() {
 
     function renderPanelChrome(breadcrumbItems = []) {
       return (
-        <div className="editor-panel-chrome" onMouseDown={handleWindowDragMouseDown}>
+        <div className={aiChat.isOpen ? "editor-panel-chrome" : "editor-panel-chrome editor-panel-chrome--reserve-corner"} onMouseDown={handleWindowDragMouseDown}>
           <div className="editor-panel-chrome-main">
             {isMobile ? (
               renderSidebarToggleControl({
@@ -4311,7 +4388,7 @@ export default function App() {
             <EditorBreadcrumb items={breadcrumbItems} />
             <div className="editor-panel-drag-region" />
           </div>
-          {renderWindowControls()}
+          {renderWindowControls({ nativeButtons: false })}
         </div>
       );
     }
@@ -4320,7 +4397,10 @@ export default function App() {
       <WorkspaceContext.Provider value={workspace.root_path}>
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
           <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
-          <section className="workspace-shell" inert={isMobile && aiChat.isOpen ? "" : undefined}>
+          <div className={`workspace-corner-controls${showDesktopWindowControls ? " workspace-corner-controls--native" : ""}${aiChat.isOpen ? " workspace-corner-controls--chat-open" : ""}`}>
+            {renderWindowControls({ showWorkspaceControls: false, showAiToggle: true })}
+          </div>
+          <section className="workspace-shell">
             <div className={`workspace-notifications${isKeyboardVisible ? " workspace-notifications--keyboard-visible" : ""}`}>
               {visibleError ? (
                 <div className="snackbar" role="alert" aria-live="assertive">
@@ -4356,8 +4436,10 @@ export default function App() {
             </div>
 
             <div
-              className={`workspace-body${sidebarCollapsed ? " workspace-body--sidebar-collapsed" : ""}${isKeyboardVisible ? " workspace-body--keyboard-visible" : ""}`}
+              ref={aiWorkspaceBodyRef}
+              className={`workspace-body${sidebarCollapsed ? " workspace-body--sidebar-collapsed" : ""}${isKeyboardVisible ? " workspace-body--keyboard-visible" : ""}${aiChat.isOpen ? aiSplit ? " workspace-body--chat-split" : " workspace-body--chat" : ""}${isMobile && aiChat.isOpen ? " workspace-body--chat-mobile" : ""}`}
               style={{
+                "--ai-split-width": `${aiSplitWidth}px`,
                 "--workspace-sidebar-width": sidebarCollapsed
                   ? `${SIDEBAR_COLLAPSED_WIDTH_PX}px`
                   : Number.isFinite(sidebarWidth)
@@ -4569,6 +4651,96 @@ export default function App() {
                 onError={(error) => setActionError(normalizeError(error))}
                 onRefresh={() => void refreshStreamWorkspace(true)}
               />
+              {aiSplit && (
+                <div
+                  className="ai-chat-separator"
+                  role="separator"
+                  tabIndex={0}
+                  aria-label="AI chat width"
+                  aria-controls="ai-chat-panel"
+                  aria-orientation="vertical"
+                  aria-valuemin={320}
+                  aria-valuemax={aiMaxWidth}
+                  aria-valuenow={aiSplitWidth}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) return;
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                  }}
+                  onPointerMove={(event) => {
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      resizeAiChat(aiWorkspaceBodyRef.current.getBoundingClientRect().right - event.clientX);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    const widths = {
+                      ArrowLeft: aiSplitWidth + 24,
+                      ArrowRight: aiSplitWidth - 24,
+                      Home: 320,
+                      End: aiMaxWidth,
+                    };
+                    if (!Object.hasOwn(widths, event.key)) return;
+                    event.preventDefault();
+                    resizeAiChat(widths[event.key]);
+                  }}
+                />
+              )}
+              {aiChat.isOpen ? (
+                <AiChatPanel
+                  isOpen={aiChat.isOpen}
+                  isMobile={isMobile}
+                  contextSpec={aiChat.contextSpec}
+                  openingContextSpec={buildAiChatContextSpec(selection, dualStreamNames)}
+                  scopeOptions={[
+                    ...orderedStreamNames.map((name) => ({ label: name, spec: { kind: "stream_single", stream_name: name } })),
+                    ...(dualStreamNames.length >= 2 ? [{ label: dualStreamNames.slice(0, 2).join(" + "), spec: { kind: "stream_dual", stream_names: dualStreamNames.slice(0, 2) } }] : []),
+                    ...regularPages.map((page) => ({ label: page.page_id.replace(/^pages:/, "").replaceAll("/", " / "), spec: { kind: "page", page_id: page.page_id } })),
+                  ]}
+                  stopping={aiChat.stopping}
+                  requestReady={aiChat.requestReady}
+                  onSaveToNote={handleSaveAiChatNote}
+                  responseStatus={aiChat.responseStatus}
+                  canRetry={Boolean(aiChat.error && aiChat.retryMessage)}
+                  onStop={() => void handleStopAiChat()}
+                  onRetry={() => void handleSubmitAiChat(null, true)}
+                  isPrivate={aiChat.isPrivate}
+                  sessions={aiChat.sessions}
+                  activeSessionId={aiChat.sessionId}
+                  previewSummary={aiChat.previewSummary}
+                  truncated={aiChat.truncated}
+                  messages={aiChat.messages}
+                  draft={aiChat.draft}
+                  apiKey={aiChat.apiKey}
+                  keyLoading={aiChatKeyLoading}
+                  keyError={aiChatKeyError}
+                  model={aiChatModel}
+                  models={aiChatModels}
+                  modelError={aiChatModelError}
+                  loadingSession={aiChat.loadingSession}
+                  sending={aiChat.sending}
+                  error={aiChat.error}
+                  onWindowDrag={showDesktopWindowControls ? handleWindowDragMouseDown : undefined}
+                  canSplit={canSplitAi}
+                  split={aiSplit}
+                  onToggleSplit={() => setAiSplitRequested(!aiSplit)}
+                  historyState={aiHistoryState}
+                  onRefreshHistory={() => void refreshAiChatSessions()}
+                  onRefreshModels={() => setAiModelRefresh((count) => count + 1)}
+                  onOpenNote={(pageId) => {
+                    handleCloseAiChat();
+                    handleNavigateToPageId(pageId);
+                  }}
+                  onClose={handleCloseAiChat}
+                  onOpenLink={(url) => void invoke("open_url", { url })}
+                  onNewChat={(scope, preserveDraft) => void handleNewAiChat(scope, preserveDraft)}
+                  onNewPrivateChat={(scope, preserveDraft) => void handleNewPrivateAiChat(scope, preserveDraft)}
+                  onSelectSession={(sessionId) => void handleSelectAiChatSession(sessionId)}
+                  onDeleteSession={(sessionId) => void handleDeleteAiChatSession(sessionId)}
+                  onDraftChange={(draft) => setAiChat((current) => ({ ...current, draft }))}
+                  onApiKeyChange={handleAiChatApiKeyChange}
+                  onModelChange={handleAiChatModelChange}
+                  onSubmit={(event) => void handleSubmitAiChat(event)}
+                />
+              ) : null}
             </div>
 
             {dragState?.active ? (
@@ -4584,53 +4756,6 @@ export default function App() {
             ) : null}
           </section>
 
-          {aiChat.isOpen ? (
-            <AiChatPanel
-              isOpen={aiChat.isOpen}
-              isMobile={isMobile}
-              contextSpec={aiChat.contextSpec}
-              openingContextSpec={buildAiChatContextSpec(selection, dualStreamNames)}
-              scopeOptions={[
-                ...orderedStreamNames.map((name) => ({ label: name, spec: { kind: "stream_single", stream_name: name } })),
-                ...(dualStreamNames.length >= 2 ? [{ label: dualStreamNames.slice(0, 2).join(" + "), spec: { kind: "stream_dual", stream_names: dualStreamNames.slice(0, 2) } }] : []),
-                ...regularPages.map((page) => ({ label: page.page_id.replace(/^pages:/, "").replaceAll("/", " / "), spec: { kind: "page", page_id: page.page_id } })),
-              ]}
-              stopping={aiChat.stopping}
-              requestReady={aiChat.requestReady}
-              onSaveToNote={handleSaveAiChatNote}
-              responseStatus={aiChat.responseStatus}
-              canRetry={Boolean(aiChat.error && aiChat.retryMessage)}
-              onStop={() => void handleStopAiChat()}
-              onRetry={() => void handleSubmitAiChat(null, true)}
-              isPrivate={aiChat.isPrivate}
-              sessions={aiChat.sessions}
-              activeSessionId={aiChat.sessionId}
-              previewSummary={aiChat.previewSummary}
-              truncated={aiChat.truncated}
-              messages={aiChat.messages}
-              draft={aiChat.draft}
-              apiKey={aiChat.apiKey}
-              keyLoading={aiChatKeyLoading}
-              keyError={aiChatKeyError}
-              model={aiChatModel}
-              models={aiChatModels}
-              modelError={aiChatModelError}
-              loadingSession={aiChat.loadingSession}
-              sending={aiChat.sending}
-              error={aiChat.error}
-              viewportHeight={visibleViewportHeight}
-              onClose={handleCloseAiChat}
-              onOpenLink={(url) => void invoke("open_url", { url })}
-              onNewChat={(scope, preserveDraft) => void handleNewAiChat(scope, preserveDraft)}
-              onNewPrivateChat={(scope, preserveDraft) => void handleNewPrivateAiChat(scope, preserveDraft)}
-              onSelectSession={(sessionId) => void handleSelectAiChatSession(sessionId)}
-              onDeleteSession={(sessionId) => void handleDeleteAiChatSession(sessionId)}
-              onDraftChange={(draft) => setAiChat((current) => ({ ...current, draft }))}
-              onApiKeyChange={handleAiChatApiKeyChange}
-              onModelChange={handleAiChatModelChange}
-              onSubmit={(event) => void handleSubmitAiChat(event)}
-            />
-          ) : null}
           </div>
 
             {modal && (

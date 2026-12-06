@@ -55,6 +55,8 @@ export function useMobileKeyboard() {
       timer = setTimeout(update, 60);
     }
 
+    update();
+    window.addEventListener("resize", debounced);
     const vv = window.visualViewport;
     vv?.addEventListener("resize", debounced);
     vv?.addEventListener("scroll", debounced);
@@ -64,6 +66,7 @@ export function useMobileKeyboard() {
     return () => {
       clearTimeout(timer);
       cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", debounced);
       vv?.removeEventListener("resize", debounced);
       vv?.removeEventListener("scroll", debounced);
       document.removeEventListener("focusin", debounced);

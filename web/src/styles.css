@@ -3,6 +3,7 @@
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
+  --ai-chat-surface: color-mix(in srgb, var(--bg) 94%, black);
   --panel: #f5f5f2;
   --panel-strong: #f5f5f2;
   --ink: #111111;
@@ -24,6 +25,7 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --bg: #202628;
+  --ai-chat-surface: color-mix(in srgb, var(--bg) 85%, black);
   --panel: #252b2d;
   --panel-strong: #252b2d;
   --ink: #e9ece7;
@@ -860,8 +862,12 @@ h2 {
 }
 
 .window-control-button--active {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--ai-chat-surface);
   color: var(--ink);
+}
+
+.window-control-button--active:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--ai-chat-surface) 95%, black);
 }
 
 .window-control-button--sync-retry {
@@ -1165,11 +1171,12 @@ h2 {
 
 .workspace-body {
   --workspace-sidebar-motion-duration: 0.28s;
+  --workspace-resizer-width: 10px;
   --workspace-sidebar-motion-easing: cubic-bezier(0.4, 0, 0.2, 1);
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(280px, var(--workspace-sidebar-width, 22vw)) 10px minmax(0, 1fr);
+  grid-template-columns: minmax(280px, var(--workspace-sidebar-width, 22vw)) var(--workspace-resizer-width) minmax(0, 1fr);
   grid-template-rows: 1fr;
   transition: grid-template-columns var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
 }
@@ -1310,6 +1317,7 @@ h2 {
 .sidebar-section,
 .sidebar-footer {
   padding: 18px;
+  padding-inline-end: calc(18px - var(--workspace-resizer-width));
 }
 
 .sidebar-section+.sidebar-section,
@@ -1343,11 +1351,7 @@ h2 {
 
 .workspace-resizer {
   position: relative;
-  width: 10px;
-  min-width: 10px;
-  padding: 0;
-  border: 0;
-  background: transparent;
+  background: var(--panel);
   cursor: col-resize;
 }
 
@@ -1356,9 +1360,8 @@ h2 {
   position: absolute;
   top: 16px;
   bottom: 16px;
-  left: 50%;
+  inset-inline-end: 0;
   width: 1px;
-  transform: translateX(-50%);
   background: color-mix(in srgb, var(--line) 72%, var(--ink) 28%);
   opacity: 0;
   transition: opacity 120ms ease;
@@ -3229,7 +3232,7 @@ code {
   }
 
   .workspace-body {
-    grid-template-columns: 260px 10px minmax(0, 1fr);
+    grid-template-columns: 260px var(--workspace-resizer-width) minmax(0, 1fr);
   }
 }
 
@@ -3239,6 +3242,7 @@ code {
   }
 
   .workspace-body {
+    --workspace-resizer-width: 0px;
     --mobile-toolbar-height: 56px;
     --mobile-toolbar-top-inset: env(safe-area-inset-top, 0px);
     --mobile-toolbar-side-padding: 8px;
@@ -3762,4 +3766,71 @@ code {
 
 .mobile-keyboard-bar-btn:active {
   background: var(--hover);
+}
+
+.workspace-layout {
+  --workspace-corner-height: 48px;
+  --workspace-corner-button: 48px;
+  --workspace-corner-gutter: 0px;
+  --workspace-corner-width: calc(var(--workspace-corner-button) + var(--workspace-corner-gutter));
+  position: relative;
+}
+
+.workspace-layout:has(> .workspace-corner-controls--native) {
+  --workspace-corner-width: calc(4 * var(--workspace-corner-button));
+  --workspace-corner-gutter: 0px;
+}
+
+.workspace-corner-controls {
+  position: absolute;
+  top: 0;
+  right: var(--workspace-corner-gutter);
+  height: var(--workspace-corner-height);
+  display: flex;
+  z-index: 20;
+}
+
+.workspace-corner-controls--chat-open {
+  z-index: 120;
+}
+
+.workspace-corner-controls .window-control-button {
+  width: var(--workspace-corner-button);
+  min-width: var(--workspace-corner-button);
+}
+
+.editor-panel-chrome--reserve-corner {
+  padding-right: var(--workspace-corner-width);
+}
+
+@media (max-width: 720px) {
+  .workspace-layout {
+    --workspace-corner-height: 56px;
+    --workspace-corner-button: 44px;
+    --workspace-corner-gutter: 8px;
+  }
+
+  .workspace-corner-controls {
+    top: env(safe-area-inset-top, 0px);
+  }
+
+  .workspace-corner-controls:not(.workspace-corner-controls--native) .window-controls {
+    align-items: center;
+  }
+
+  .workspace-corner-controls:not(.workspace-corner-controls--native) .window-control-button {
+    height: var(--workspace-corner-button);
+    border-radius: 9px;
+  }
+}
+
+@media (max-width: 480px) {
+  .workspace-layout:has(> .workspace-corner-controls--native) {
+    --workspace-corner-button: 38px;
+  }
+
+  .workspace-layout:has(> .workspace-corner-controls--native) .editor-panel-chrome
+    :is(.window-control-button--toggle, .window-control-button--sync-retry, [aria-label="Go forward"], [aria-label="Go back"]) {
+    display: none;
+  }
 }

@@ -356,6 +356,7 @@ struct AiChatSessionSummaryDto {
     preview_summary: String,
     truncated: bool,
     message_count: usize,
+    last_question: Option<String>,
     status: AiChatSessionStatus,
 }
 
@@ -403,6 +404,12 @@ impl From<&PersistedAiChatSession> for AiChatSessionSummaryDto {
             preview_summary: value.preview_summary.clone(),
             truncated: value.truncated,
             message_count: value.messages.len(),
+            last_question: value
+                .messages
+                .iter()
+                .rev()
+                .find(|message| message.role == "user")
+                .map(|message| message.content.chars().take(160).collect()),
             status: value.status.clone(),
         }
     }
