@@ -1563,38 +1563,21 @@ export default function App() {
   function renderWindowControls({ showWorkspaceControls = true } = {}) {
     const canNavigateBack = selectionHistoryState.index > 0;
     const canNavigateForward = selectionHistoryState.index < selectionHistoryState.entries.length - 1;
-    const hasSyncConflicts = syncConflicts.length > 0;
-    const progress = syncProgress?.operation === "sync" ? syncProgress : null;
-    const syncCount = progress?.showCount && progress.total ? `${progress.current} / ${progress.total}` : null;
 
     return (
       <div className="window-controls" data-no-window-drag="true">
         {showWorkspaceControls ? (
           <>
-            {workspace ? (
-              foregroundSync || progress ? (
-                <span className="window-sync-status" role="status" title={progress?.detail}>
-                  {syncCount ? `Syncing ${syncCount}` : "Syncing…"}
-                </span>
-              ) : hasSyncConflicts ? (
-                <button
-                  className="window-control-button window-control-button--sync-conflict"
-                  type="button"
-                  onClick={openSyncConflictsModal}
-                >
-                  {syncConflicts.length === 1 ? "Conflict" : `${syncConflicts.length} conflicts`}
-                </button>
-              ) : startupSyncError ? (
-                <button
-                  className="window-control-button window-control-button--sync-conflict"
-                  type="button"
-                  title={startupSyncError}
-                  aria-label="Sync failed. Retry workspace sync"
-                  onClick={() => void handleSyncNow()}
-                >
-                  Retry sync
-                </button>
-              ) : null
+            {workspace && !isSyncing && syncConflicts.length === 0 && startupSyncError ? (
+              <button
+                className="window-control-button window-control-button--sync-retry"
+                type="button"
+                title={startupSyncError}
+                aria-label="Sync failed. Retry workspace sync"
+                onClick={() => void handleSyncNow()}
+              >
+                Retry sync
+              </button>
             ) : null}
             {streamSelection ? (
               <button
@@ -4099,6 +4082,14 @@ export default function App() {
     !remoteLocalState.parentPath ||
     !remoteLocalState.folderName.trim();
   const syncConflicts = syncStatus?.conflicts ?? [];
+  const progress = syncProgress?.operation === "sync" ? syncProgress : null;
+  const isSyncing = foregroundSync || progress;
+  const syncCount = progress?.showCount && progress.total ? `${progress.current} / ${progress.total}` : null;
+  const syncIndicator = workspace && isSyncing ? (
+    <span className="sync-indicator" role="status" title={progress?.detail}>
+      {syncCount ? `Syncing ${syncCount}` : "Syncing…"}
+    </span>
+  ) : null;
 
   if (mode === "booting") {
     return (
@@ -4110,6 +4101,7 @@ export default function App() {
           <h1>Uniseq</h1>
           <p className="status-copy">Opening last workspace...</p>
         </section>
+        {syncIndicator && <div className="workspace-notifications">{syncIndicator}</div>}
         {renderSyncProgressOverlay()}
       </main>
     );
@@ -4296,31 +4288,39 @@ export default function App() {
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
           <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
           <section className="workspace-shell" inert={isMobile && aiChat.isOpen ? "" : undefined}>
-            {visibleError ? (
-              <div className="snackbar" role="alert" aria-live="assertive">
-                <span>{formatError(visibleError)}</span>
-                <button
-                  className="snackbar-dismiss"
-                  type="button"
-                  aria-label="Dismiss error"
-                  onClick={() => { setActionError(null); setStartupError(null); }}
-                >
-                  Dismiss
+            <div className={`workspace-notifications${isKeyboardVisible ? " workspace-notifications--keyboard-visible" : ""}`}>
+              {visibleError ? (
+                <div className="snackbar" role="alert" aria-live="assertive">
+                  <span>{formatError(visibleError)}</span>
+                  <button
+                    className="snackbar-dismiss"
+                    type="button"
+                    aria-label="Dismiss error"
+                    onClick={() => { setActionError(null); setStartupError(null); }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              ) : notice ? (
+                <div className="snackbar" role="status" aria-live="polite">
+                  <span>{notice.message}</span>
+                  <button
+                    className="snackbar-dismiss"
+                    type="button"
+                    aria-label="Dismiss notification"
+                    onClick={() => setNotice(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              ) : null}
+              {syncIndicator}
+              {syncConflicts.length > 0 && (
+                <button className="sync-conflict-button" type="button" onClick={openSyncConflictsModal}>
+                  Conflict
                 </button>
-              </div>
-            ) : notice ? (
-              <div className="snackbar" role="status" aria-live="polite">
-                <span>{notice.message}</span>
-                <button
-                  className="snackbar-dismiss"
-                  type="button"
-                  aria-label="Dismiss notification"
-                  onClick={() => setNotice(null)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            ) : null}
+              )}
+            </div>
 
             <div
               className={`workspace-body${sidebarCollapsed ? " workspace-body--sidebar-collapsed" : ""}${isKeyboardVisible ? " workspace-body--keyboard-visible" : ""}`}

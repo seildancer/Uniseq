@@ -297,6 +297,76 @@ h2 {
   }
 }
 
+.workspace-notifications {
+  --notification-inset: 24px;
+  position: fixed;
+  right: max(var(--notification-inset), env(safe-area-inset-right, 0px));
+  bottom: calc(var(--notification-inset) + env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.workspace-notifications--keyboard-visible {
+  bottom: calc(var(--notification-inset) + var(--mobile-keyboard-height) + var(--mobile-keyboard-bar-offset));
+}
+
+.workspace-notifications:has(> .sync-indicator:only-child) {
+  --notification-inset: 8px;
+}
+
+.workspace-notifications .snackbar {
+  position: static;
+  pointer-events: auto;
+}
+
+.sync-indicator {
+  padding: 4px 8px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.sync-indicator:only-child {
+  padding: 0;
+}
+
+.sync-conflict-button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--panel));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+  color: color-mix(in srgb, var(--warn) 78%, var(--ink));
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.sync-conflict-button:hover {
+  background: color-mix(in srgb, var(--warn) 20%, var(--panel));
+}
+
+.sync-conflict-button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .workspace-notifications {
+    --notification-inset: 16px;
+    left: max(var(--notification-inset), env(safe-area-inset-left, 0px));
+  }
+
+  .workspace-notifications .snackbar {
+    align-self: stretch;
+  }
+}
+
 .action-grid {
   margin-top: 28px;
   display: grid;
@@ -794,15 +864,7 @@ h2 {
   color: var(--ink);
 }
 
-.window-sync-status {
-  align-self: center;
-  padding: 0 14px;
-  color: var(--muted);
-  font-size: 0.8rem;
-  white-space: nowrap;
-}
-
-.window-control-button--sync-conflict {
+.window-control-button--sync-retry {
   width: auto;
   min-width: 0;
   height: 32px;
@@ -816,8 +878,8 @@ h2 {
   font-weight: 600;
 }
 
-.window-control-button--sync-conflict:hover,
-.window-control-button--sync-conflict:focus-visible {
+.window-control-button--sync-retry:hover,
+.window-control-button--sync-retry:focus-visible {
   background: rgba(192, 57, 43, 0.2);
   color: #a93226;
 }
