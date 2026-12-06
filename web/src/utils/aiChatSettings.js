@@ -1,4 +1,25 @@
 const OPENAI_KEY_STORAGE_KEY = "aiChatOpenAiApiKey";
+const MODEL_CACHE_STORAGE_KEY = "aiChatModelCatalog";
+
+export function readCachedAiChatModels(storage) {
+  try {
+    const models = JSON.parse(storage.getItem(MODEL_CACHE_STORAGE_KEY));
+    return Array.isArray(models) && models.every((model) => typeof model === "string")
+      ? models
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function cacheAiChatModels(storage, models) {
+  try {
+    if (models === null) storage.removeItem(MODEL_CACHE_STORAGE_KEY);
+    else storage.setItem(MODEL_CACHE_STORAGE_KEY, JSON.stringify(models));
+  } catch {
+    // Model discovery can run without local storage.
+  }
+}
 
 export async function loadAiChatApiKey(invoke, storage) {
   const savedKey = await invoke("get_ai_chat_api_key");

@@ -29,16 +29,16 @@ export function resolveAiChatPresentation(isMobile) {
 
 export const DEFAULT_AI_CHAT_MODEL = "gpt-6-luna";
 
-export const AI_CHAT_MODELS = [
-  { value: "gpt-6-luna", label: "GPT-6 Luna", status: "Stable" },
-  { value: "gpt-6.1-sol", label: "GPT-6.1 Sol", status: "Stable" },
-];
+export const FALLBACK_AI_CHAT_MODELS = [DEFAULT_AI_CHAT_MODEL, "gpt-6.1-sol"];
 
 export function normalizeAiChatModel(model) {
-  const trimmed = typeof model === "string" ? model.trim() : "";
-  return AI_CHAT_MODELS.some((entry) => entry.value === trimmed)
-    ? trimmed
-    : DEFAULT_AI_CHAT_MODEL;
+  return (typeof model === "string" && model.trim()) || DEFAULT_AI_CHAT_MODEL;
+}
+
+export function resolveAiChatModel(preferred, models) {
+  if (models.includes(preferred)) return preferred;
+  const family = preferred.slice(preferred.lastIndexOf("-"));
+  return models.find((model) => model.endsWith(family)) ?? models[0] ?? "";
 }
 
 export function createClosedAiChatState(

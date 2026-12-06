@@ -32,6 +32,19 @@ pub(crate) fn set_ai_chat_api_key(app: AppHandle, api_key: String) -> CommandRes
     write_api_key(&app_storage_dir(&app)?, &api_key)
 }
 
+#[tauri::command]
+pub(crate) async fn list_ai_chat_models(app: AppHandle) -> CommandResult<Vec<String>> {
+    let api_key = get_ai_chat_api_key(app)?
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| ErrorDto::ai_chat_config("OpenAI API key is required"))?;
+    crate::ai::list_chat_models(&api_key)
+        .await
+        .map_err(|error| match error {
+            crate::ai::ChatError::Config(message) => ErrorDto::ai_chat_config(message),
+            crate::ai::ChatError::Request(message) => ErrorDto::ai_chat_request(message),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

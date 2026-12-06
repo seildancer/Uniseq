@@ -5,7 +5,12 @@ import Editor from "./Editor.jsx";
 import EditorBreadcrumb, { breadcrumbItemsForPageId } from "./components/EditorBreadcrumb.jsx";
 import AiChatPanel from "./components/AiChatPanel.jsx";
 import DiaryPinReset from "./components/DiaryPinReset.jsx";
-import { loadAiChatApiKey, saveAiChatApiKey } from "./utils/aiChatSettings.js";
+import {
+  cacheAiChatModels,
+  loadAiChatApiKey,
+  readCachedAiChatModels,
+  saveAiChatApiKey,
+} from "./utils/aiChatSettings.js";
 import LinkedReferences from "./components/LinkedReferences.jsx";
 import StreamWorkspace from "./components/StreamWorkspace.jsx";
 import SyncConflictComparison from "./components/SyncConflictComparison.jsx";
@@ -13,8 +18,8 @@ import { areArraysEqual } from "./utils/arrays.js";
 import pageLeafName from "./utils/pageLeafName.js";
 import { todayDateName } from "./utils/streamDates.js";
 import {
-  AI_CHAT_MODELS,
   DEFAULT_AI_CHAT_MODEL,
+  FALLBACK_AI_CHAT_MODELS,
   applyLoadedAiChatSession,
   applyOpenedAiChatSession,
   beginAiChatResponse,
@@ -24,6 +29,7 @@ import {
   createOpeningAiChatState,
   normalizeAiChatModel,
   reopenAiChatState,
+  resolveAiChatModel,
   shouldStartAiChatForSelection,
 } from "./utils/aiChat.js";
 import {
@@ -897,6 +903,27 @@ export default function App() {
       });
     return () => { active = false; };
   }, []);
+  const [aiChatModels, setAiChatModels] = useState(() => readCachedAiChatModels(localStorage));
+  const [aiChatModelError, setAiChatModelError] = useState("");
+  const aiChatModelRequestRef = useRef(null);
+  useEffect(() => {
+    if (!aiChat.apiKey) return;
+    const request = invoke("list_ai_chat_models");
+    aiChatModelRequestRef.current = request;
+    request
+      .then((models) => {
+        if (aiChatModelRequestRef.current !== request) return;
+        cacheAiChatModels(localStorage, models);
+        setAiChatModels(models);
+      })
+      .catch(() => {
+        if (aiChatModelRequestRef.current !== request) return;
+        setAiChatModels((current) => current ?? FALLBACK_AI_CHAT_MODELS);
+        setAiChatModelError("Could not refresh OpenAI models.");
+      });
+    return () => { aiChatModelRequestRef.current = null; };
+  }, [aiChat.apiKey]);
+  const aiChatModel = resolveAiChatModel(aiChat.model, aiChatModels ?? []);
   const [loadedPageId, setLoadedPageId] = useState(null);
   const [startupError, setStartupError] = useState(null);
   const [actionError, setActionError] = useState(null);
@@ -1272,10 +1299,17 @@ export default function App() {
 
   async function handleAiChatApiKeyChange(apiKey) {
     await saveAiChatApiKey(invoke, localStorage, apiKey);
+    const savedKey = apiKey.trim();
+    if (savedKey !== aiChat.apiKey) {
+      aiChatModelRequestRef.current = null;
+      cacheAiChatModels(localStorage, null);
+      setAiChatModels(null);
+      setAiChatModelError("");
+    }
     setAiChatKeyError("");
     setAiChat((current) => ({
       ...current,
-      apiKey: apiKey.trim(),
+      apiKey: savedKey,
       error: "",
     }));
   }
@@ -1438,10 +1472,8 @@ export default function App() {
       await invoke("delete_ai_chat_session", { sessionId });
       await refreshAiChatSessions();
       if (isDeletingActiveSession) {
-        const apiKey = aiChat.apiKey;
-        const model = aiChat.model;
         setAiChat((current) => ({
-          ...createClosedAiChatState(apiKey, model),
+          ...createClosedAiChatState(current.apiKey, current.model),
           sessions: current.sessions.filter((session) => session.session_id !== sessionId),
         }));
         await startAiChatSession(false);
@@ -1464,6 +1496,7 @@ export default function App() {
       setAiChat((current) => ({ ...current, error: "Enter your OpenAI API key first." }));
       return;
     }
+    if (!aiChatModel) return;
     const requestId = crypto.randomUUID();
     const requestSeq = aiChatOpenSeqRef.current;
     aiChatRequestRef.current = requestId;
@@ -1501,7 +1534,7 @@ export default function App() {
         priorMessages: [],
         latestUserMessage,
         apiKey,
-        model: normalizeAiChatModel(aiChat.model),
+        model: aiChatModel,
         privateMode: aiChat.isPrivate,
       });
       flushDeltas();
@@ -4579,8 +4612,9 @@ export default function App() {
               apiKey={aiChat.apiKey}
               keyLoading={aiChatKeyLoading}
               keyError={aiChatKeyError}
-              model={aiChat.model}
-              models={AI_CHAT_MODELS}
+              model={aiChatModel}
+              models={aiChatModels}
+              modelError={aiChatModelError}
               loadingSession={aiChat.loadingSession}
               sending={aiChat.sending}
               error={aiChat.error}

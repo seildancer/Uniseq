@@ -3073,6 +3073,7 @@ pub fn run() {
             unregister_sync_editor,
             ai_settings::get_ai_chat_api_key,
             ai_settings::set_ai_chat_api_key,
+            ai_settings::list_ai_chat_models,
             diary_password::diary_password_mode,
             diary_password::diary_pin_last_reset,
             diary_password::reset_diary_pin,

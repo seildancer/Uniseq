@@ -308,6 +308,7 @@ export default function AiChatPanel({
   keyError,
   model,
   models,
+  modelError,
   loadingSession,
   sending,
   stopping,
@@ -811,12 +812,15 @@ export default function AiChatPanel({
                         className="ai-model-select"
                         aria-label="AI model"
                         value={model}
-                        disabled={sending}
+                        disabled={sending || !model}
                         onChange={(event) => onModelChange(event.target.value)}
                       >
-                        {models.map((entry) => (
-                          <option key={entry.value} value={entry.value}>
-                            {entry.label}
+                        {!model && (
+                          <option value="">{models ? "No compatible models" : "Loading models…"}</option>
+                        )}
+                        {models?.map((id) => (
+                          <option key={id} value={id}>
+                            {id.replace(/^gpt-([\d.]+)-([a-z])/, (_, version, initial) => `GPT-${version} ${initial.toUpperCase()}`)}
                           </option>
                         ))}
                       </select>
@@ -855,7 +859,7 @@ export default function AiChatPanel({
                         className="ai-send"
                         type="submit"
                         aria-label="Send message"
-                        disabled={loadingSession || !draft.trim()}
+                        disabled={loadingSession || !model || !draft.trim()}
                       >
                         <Icon name="send" />
                         Send
@@ -880,7 +884,7 @@ export default function AiChatPanel({
                   <button
                     className="ai-text-button"
                     type="button"
-                    disabled={busy}
+                    disabled={busy || !model}
                     onClick={onRetry}
                   >
                     Retry
@@ -888,7 +892,7 @@ export default function AiChatPanel({
                 )}
               </div>
             ) : (
-              responseStatus && <p className="ai-feedback">{responseStatus}</p>
+              (responseStatus || modelError) && <p className="ai-feedback" role="status">{responseStatus || modelError}</p>
             )}
           </>
         )}

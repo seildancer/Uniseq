@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  AI_CHAT_MODELS,
   DEFAULT_AI_CHAT_MODEL,
   appendAiChatMessage,
   appendAiChatDelta,
@@ -15,6 +14,7 @@ import {
   createOpeningAiChatState,
   normalizeAiChatModel,
   reopenAiChatState,
+  resolveAiChatModel,
   resolveAiChatPresentation,
   shouldShowAiChatPreview,
   sameAiChatContext,
@@ -265,16 +265,18 @@ test("resolveAiChatPresentation switches mobile sessions to full-screen mode", (
   assert.equal(resolveAiChatPresentation(true), "mobile");
 });
 
-test("normalizeAiChatModel falls back to the default for unknown values", () => {
-  assert.equal(normalizeAiChatModel("gpt-6.1-sol"), "gpt-6.1-sol");
+test("normalizeAiChatModel preserves newly discovered IDs across chat sessions", () => {
+  assert.equal(createClosedAiChatState("", "gpt-7.1-terra").model, "gpt-7.1-terra");
   assert.equal(normalizeAiChatModel(""), DEFAULT_AI_CHAT_MODEL);
-  assert.equal(normalizeAiChatModel("not-a-real-model"), DEFAULT_AI_CHAT_MODEL);
-  assert.equal(normalizeAiChatModel("unsupported-model"), DEFAULT_AI_CHAT_MODEL);
   assert.equal(normalizeAiChatModel("  gpt-6.1-sol  "), "gpt-6.1-sol");
-  assert.deepEqual(
-    AI_CHAT_MODELS.map((entry) => entry.value),
-    ["gpt-6-luna", "gpt-6.1-sol"],
-  );
+});
+
+test("resolveAiChatModel selects a model present in the current catalog", () => {
+  const models = ["gpt-6.2-sol", "gpt-6.1-luna", "gpt-6-luna"];
+  assert.equal(resolveAiChatModel("gpt-6-luna", models), "gpt-6-luna");
+  assert.equal(resolveAiChatModel("gpt-5-luna", models), "gpt-6.1-luna");
+  assert.equal(resolveAiChatModel("gpt-6.1-terra", models), "gpt-6.2-sol");
+  assert.equal(resolveAiChatModel("gpt-6-luna", []), "");
 });
 
 test("reopening after navigation starts a chat with the newly selected note scope", () => {

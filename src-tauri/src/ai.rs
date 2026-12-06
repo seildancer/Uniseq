@@ -4,7 +4,86 @@ use tokio::sync::watch;
 const AI_HTTP_TIMEOUT_SECS: u64 = 90;
 const OPENAI_MODEL: &str = "gpt-6-luna";
 const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
-const OPENAI_ALLOWED_MODELS: &[&str] = &["gpt-6-luna", "gpt-6.1-sol"];
+const OPENAI_MODEL_FAMILIES: &[&str] = &["sol", "luna", "terra"];
+
+#[derive(serde::Deserialize)]
+struct OpenAiModelList {
+    data: Vec<OpenAiModel>,
+}
+
+#[derive(serde::Deserialize)]
+struct OpenAiModel {
+    id: String,
+    shutdown_date: Option<String>,
+}
+
+pub async fn list_chat_models(api_key: &str) -> Result<Vec<String>, ChatError> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| ChatError::Request(error.to_string()))?;
+    let response = client
+        .get(format!("{OPENAI_API_BASE}/models"))
+        .bearer_auth(api_key)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| ChatError::Request(format!("Could not load OpenAI models: {error}")))?;
+    let models = response
+        .json::<OpenAiModelList>()
+        .await
+        .map_err(|error| ChatError::Request(format!("Could not read OpenAI models: {error}")))?;
+    let today = crate::today_date_name().replace('_', "-");
+    Ok(select_chat_models(models.data, &today))
+}
+
+fn stable_chat_model(id: &str) -> Option<(&str, Vec<u64>)> {
+    let (version, family) = id.strip_prefix("gpt-")?.split_once('-')?;
+    if !OPENAI_MODEL_FAMILIES.contains(&family) {
+        return None;
+    }
+    let version = version
+        .split('.')
+        .map(|part| {
+            if part.bytes().all(|byte| byte.is_ascii_digit()) {
+                part.parse().ok()
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    Some((family, version))
+}
+
+fn select_chat_models(models: Vec<OpenAiModel>, today: &str) -> Vec<String> {
+    let mut candidates = models
+        .iter()
+        .filter(|model| {
+            model
+                .shutdown_date
+                .as_deref()
+                .is_none_or(|date| date > today)
+        })
+        .filter_map(|model| {
+            let (family, version) = stable_chat_model(&model.id)?;
+            Some((family, version, &model.id))
+        })
+        .collect::<Vec<_>>();
+    candidates
+        .sort_unstable_by(|left, right| right.1.cmp(&left.1).then_with(|| left.2.cmp(right.2)));
+    candidates.dedup_by(|left, right| left.2 == right.2);
+
+    OPENAI_MODEL_FAMILIES
+        .iter()
+        .flat_map(|family| {
+            candidates
+                .iter()
+                .filter(move |entry| entry.0 == *family)
+                .take(2)
+                .map(|entry| entry.2.to_owned())
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -303,22 +382,22 @@ impl OpenAiConfig {
         if api_key.is_empty() {
             return Err(ChatError::Config("OpenAI API key is required".to_owned()));
         }
-        let model = normalize_model(model);
+        let model = model.trim();
+        let model = if model.is_empty() {
+            OPENAI_MODEL
+        } else if stable_chat_model(model).is_some() {
+            model
+        } else {
+            return Err(ChatError::Config(format!(
+                "Unsupported OpenAI chat model: {model}"
+            )));
+        };
         let api_base = OPENAI_API_BASE.trim().trim_end_matches('/').to_owned();
         Ok(Self {
             api_key,
-            model,
+            model: model.to_owned(),
             api_base,
         })
-    }
-}
-
-fn normalize_model(model: &str) -> String {
-    let trimmed = model.trim();
-    if OPENAI_ALLOWED_MODELS.contains(&trimmed) {
-        trimmed.to_owned()
-    } else {
-        OPENAI_MODEL.to_owned()
     }
 }
 
@@ -647,7 +726,7 @@ mod tests {
 
     #[test]
     fn chat_requests_enable_optional_web_search_without_changing_note_scope_or_history() {
-        for model in OPENAI_ALLOWED_MODELS {
+        for model in ["gpt-6-luna", "gpt-6.2-sol", "gpt-7.1-terra"] {
             let history = [ChatMessage {
                 role: "assistant".into(),
                 content: "Prior answer".into(),
@@ -659,7 +738,7 @@ mod tests {
                 model,
             )
             .unwrap();
-            assert_eq!(body["model"], *model);
+            assert_eq!(body["model"], model);
             assert_eq!(body["tools"], serde_json::json!([{ "type": "web_search" }]));
             assert_eq!(body["tool_choice"], "auto");
             assert_eq!(body["stream"], true);
@@ -887,16 +966,48 @@ mod tests {
     }
 
     #[test]
-    fn openai_config_uses_selected_model_when_allowed() {
-        let config = OpenAiConfig::from_runtime("test-key", "gpt-6.1-sol").unwrap();
-        assert_eq!(config.model, "gpt-6.1-sol");
+    fn openai_config_preserves_new_stable_models_and_defaults_only_for_empty_values() {
+        let config = OpenAiConfig::from_runtime("test-key", " gpt-7.2-terra ").unwrap();
+        assert_eq!(config.model, "gpt-7.2-terra");
+        assert_eq!(
+            OpenAiConfig::from_runtime("test-key", "").unwrap().model,
+            OPENAI_MODEL
+        );
+        assert!(matches!(
+            OpenAiConfig::from_runtime("test-key", "gpt-7.2-terra-preview"),
+            Err(ChatError::Config(_))
+        ));
     }
 
     #[test]
-    fn openai_config_falls_back_for_unknown_model() {
-        for model in ["not-a-model", "unsupported-model", ""] {
-            let config = OpenAiConfig::from_runtime("test-key", model).unwrap();
-            assert_eq!(config.model, OPENAI_MODEL);
-        }
+    fn model_catalog_takes_two_latest_stable_models_per_family() {
+        let catalog: OpenAiModelList = serde_json::from_value(serde_json::json!({"data": [
+            {"id": "gpt-6.2-sol"},
+            {"id": "gpt-6-luna"},
+            {"id": "gpt-6.9-sol"},
+            {"id": "gpt-6.10-sol"},
+            {"id": "gpt-6.10-sol"},
+            {"id": "gpt-7-sol-preview"},
+            {"id": "gpt-7-sol-2027-01-09"},
+            {"id": "gpt-7-sol", "shutdown_date": "2026-12-06"},
+            {"id": "gpt-7-astra"},
+            {"id": "gpt-6.1-luna", "shutdown_date": "2027-01-09"},
+            {"id": "gpt-5-luna"},
+            {"id": "gpt-6.1-terra"},
+            {"id": "gpt-6.2-terra"},
+            {"id": "ft:gpt-7-terra:my-project"}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            select_chat_models(catalog.data, "2026-12-06"),
+            [
+                "gpt-6.10-sol",
+                "gpt-6.9-sol",
+                "gpt-6.1-luna",
+                "gpt-6-luna",
+                "gpt-6.2-terra",
+                "gpt-6.1-terra",
+            ]
+        );
     }
 }
