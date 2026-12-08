@@ -1,5 +1,3 @@
-@import "prosemirror-view/style/prosemirror.css";
-
 :root {
   color-scheme: light dark;
   --bg: #ffffff;
@@ -771,7 +769,7 @@ h2 {
 .workspace-shell .sidebar-section,
 .workspace-shell .topbar-settings,
 .workspace-shell .window-controls,
-.workspace-shell .editor-panel> :not(.editor-panel-scroll):not(.milkdown-editor) {
+.workspace-shell .editor-panel> :not(.editor-panel-scroll):not(.markdown-editor) {
   -webkit-user-select: none;
   user-select: none;
 }
@@ -785,10 +783,10 @@ h2 {
 .workspace-shell textarea,
 .workspace-shell select,
 .workspace-shell option,
-.workspace-shell .milkdown-editor,
-.workspace-shell .milkdown-editor *,
-.workspace-shell .ProseMirror,
-.workspace-shell .ProseMirror * {
+.workspace-shell .markdown-editor,
+.workspace-shell .markdown-editor *,
+.workspace-shell .cm-content,
+.workspace-shell .cm-content * {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -2109,7 +2107,7 @@ h2 {
   min-width: 0;
 }
 
-.stream-editor-pane .milkdown-editor {
+.stream-editor-pane .markdown-editor {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -2118,7 +2116,7 @@ h2 {
   overflow: visible;
 }
 
-.stream-editor-pane .milkdown-editor [data-milkdown-root] {
+.stream-editor-pane .markdown-editor .markdown-editor-view {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -2126,13 +2124,13 @@ h2 {
   min-width: 0;
 }
 
-.stream-editor-pane .milkdown-editor .ProseMirror {
+.stream-editor-pane .markdown-editor .cm-content {
   flex: 1;
   min-height: 1.6em;
   min-width: 0;
 }
 
-.stream-day-entry--empty:not(.stream-day-entry--focused) .stream-editor-pane .milkdown-editor .ProseMirror {
+.stream-day-entry--empty:not(.stream-day-entry--focused) .stream-editor-pane .markdown-editor .cm-content {
   min-height: 1.6em;
   max-height: 1.6em;
   overflow: hidden;
@@ -2174,7 +2172,7 @@ h2 {
   overflow-x: hidden;
 }
 
-.stream-dual-wrap--mobile .stream-day-entry:not(.stream-day-entry--focused) .stream-dual-pane--dual .stream-editor-pane .milkdown-editor .ProseMirror {
+.stream-dual-wrap--mobile .stream-day-entry:not(.stream-day-entry--focused) .stream-dual-pane--dual .stream-editor-pane .markdown-editor .cm-content {
   white-space: nowrap;
 }
 
@@ -2553,11 +2551,11 @@ h2 {
   min-height: max(180px, 40cqh);
 }
 
-.editor-page-body > .milkdown-editor {
+.editor-page-body > .markdown-editor {
   flex: 1;
 }
 
-.editor-page-body > .milkdown-editor .ProseMirror {
+.editor-page-body > .markdown-editor .cm-content {
   min-height: 100%;
 }
 
@@ -2788,8 +2786,8 @@ h2 {
   position: relative;
 }
 
-.stream-editor-pane--privacy-blurred .milkdown-editor [data-milkdown-root],
-.linked-ref-row--privacy-blurred .milkdown-editor [data-milkdown-root] {
+.stream-editor-pane--privacy-blurred .markdown-editor .markdown-editor-view,
+.linked-ref-row--privacy-blurred .markdown-editor .markdown-editor-view {
   filter: blur(6px);
   opacity: 0.72;
   transition:
@@ -3058,150 +3056,196 @@ code {
   background: var(--hover);
 }
 
-/* ── Milkdown editor ─────────────────────────────────────────────────────── */
+/* Markdown editor */
 
-.milkdown-editor {
+.markdown-editor {
   position: relative;
   flex: 1;
+  min-width: 0;
 }
 
-.milkdown-editor .ProseMirror {
+.markdown-editor .cm-editor {
+  min-height: 60px;
+  background: transparent;
+  color: var(--ink);
+}
+
+.markdown-editor .cm-focused {
   outline: none;
+}
+
+.markdown-editor .cm-scroller {
+  font-family: inherit;
   font-size: 0.95rem;
   line-height: 1.6;
-  color: var(--ink);
-  min-height: 60px;
 }
 
-.milkdown-editor .ProseMirror p {
-  margin: 0.35em 0;
-  min-height: 1.2em;
-}
-
-.milkdown-editor .ProseMirror ul,
-.milkdown-editor .ProseMirror ol {
-  margin: 0;
-  padding-left: 22px;
-}
-
-.milkdown-editor .ProseMirror li {
-  margin: 0;
-  padding: 1px 0;
-}
-
-.milkdown-editor .ProseMirror li>p {
-  margin: 0;
-}
-
-.milkdown-editor .ProseMirror h1,
-.milkdown-editor .ProseMirror h2,
-.milkdown-editor .ProseMirror h3 {
-  margin: 8px 0 4px;
-  line-height: 1.3;
-}
-
-.milkdown-editor .ProseMirror code {
-  background: rgba(17, 17, 17, 0.06);
-  padding: 1px 4px;
-  border-radius: 4px;
-  font-size: 0.9em;
-  font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
-}
-
-.milkdown-editor .ProseMirror pre {
-  background: rgba(17, 17, 17, 0.05);
-  padding: 10px 14px;
-  border-radius: 8px;
-  overflow-x: auto;
-  margin: 6px 0;
-}
-
-.milkdown-editor .ProseMirror pre code {
-  background: none;
+.markdown-editor .cm-content {
+  flex: 1;
   padding: 0;
-  font-size: 0.88em;
+  caret-color: var(--ink);
 }
 
-.milkdown-editor .ProseMirror blockquote {
-  border-left: 3px solid var(--line);
-  margin: 4px 0;
-  padding-left: 12px;
+.markdown-editor .cm-editor[data-editor-idle] .cm-content {
+  caret-color: transparent;
+}
+
+.markdown-editor .cm-editor[data-editor-idle] .cm-cursorLayer {
+  visibility: hidden;
+}
+
+.markdown-editor .cm-line {
+  padding: 0 6px;
+}
+
+.markdown-editor .cm-editor :is(
+  .cm-header-1, .cm-header-2, .cm-header-3, .cm-header-4, .cm-header-5, .cm-header-6,
+  .cm-strong, .cm-emphasis
+) {
+  color: inherit;
+}
+
+.markdown-editor .cm-editor :is(.cm-strikethrough, .cm-formatting-inline, .cm-formatting-block) {
   color: var(--muted);
 }
 
-/* Wikilink bracket characters — hidden but kept in text buffer */
-.milkdown-editor .wikilink-bracket {
-  font-size: 0;
-  color: transparent;
+.markdown-editor .cm-editor .cm-formatting-block-visible {
+  opacity: 1;
 }
 
-/* Block-level highlight decoration applied by ProseMirror plugin */
-.milkdown-editor .milkdown-block--active {
-  border-radius: 5px;
-  position: relative;
+.markdown-editor .cm-heading-line:not(.markdown-heading-marker-only) .cm-formatting-block-visible {
+  font-size: 0.7em;
 }
 
-.milkdown-editor .milkdown-block--active::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  width: 14px;
-  height: 14px;
-  background: linear-gradient(to top left,
-      rgba(255, 255, 255, 0.80) 0%,
-      rgba(255, 255, 255, 0.30) 40%,
-      transparent 100%);
-  clip-path: path("M 14 0 A 14 14 0 0 1 0 14 L 14 14 Z");
+.markdown-editor .cm-editor :is(.cm-link, .cm-link-widget, .cm-wikilink, .cm-wikilink-widget) {
+  color: var(--tag);
+}
+
+.markdown-editor .cm-editor :is(.cm-link-source, .cm-wikilink-source) {
+  background-color: var(--tag-bg);
+}
+
+.markdown-editor .cm-editor :is(.cm-code, .markdown-code-line) {
+  background-color: var(--panel);
+  font-family: "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+}
+
+.markdown-editor .cm-editor .cm-code {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.markdown-editor .cm-editor .markdown-code-line {
+  box-shadow: inset 2px 0 var(--line);
+}
+
+.markdown-editor .cm-editor .markdown-quote-line {
+  border-inline-start: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.markdown-editor .cm-editor .cm-table-widget :is(th, td) {
+  border-color: var(--line);
+}
+
+.markdown-editor .cm-editor :is(.cm-table-widget th, .cm-table-source) {
+  background-color: var(--panel);
+}
+
+.markdown-editor .cm-editor .cm-content input[type="checkbox"] {
+  accent-color: var(--tag);
+}
+
+.markdown-editor .cm-editor :is(.cm-cursor, .cm-dropCursor) {
+  border-left-color: var(--ink);
+}
+
+.markdown-editor .cm-editor .cm-selectionLayer {
+  /* Keep the selection visible over the active block and code backgrounds. */
+  z-index: 1 !important;
+}
+
+.markdown-editor .cm-editor .cm-selectionBackground {
+  background-color: var(--tag-bg) !important;
   pointer-events: none;
 }
 
-[data-theme="dark"] .milkdown-editor .milkdown-block--active::after {
-  background: linear-gradient(to top left,
-      rgba(185, 214, 189, 0.80) 0%,
-      rgba(185, 214, 189, 0.30) 40%,
-      transparent 100%);
+.markdown-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background-color: color-mix(in srgb, var(--tag) 30%, transparent) !important;
+}
+
+.markdown-editor .cm-focused:not([data-editor-idle]) .markdown-block-active {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+[data-theme="dark"] .markdown-editor .cm-focused:not([data-editor-idle]) .markdown-block-active {
+  background: var(--ai-chat-surface);
+}
+
+.markdown-editor .markdown-heading-marker-only [class*="cm-header-"],
+.markdown-editor .markdown-heading-marker-only .cm-formatting-block {
+  color: inherit;
+  font: inherit;
+  opacity: 1;
+  transition: none;
+}
+
+.markdown-editor .markdown-list-bullet {
+  display: inline-block;
+  min-width: 0.6em;
+  color: var(--ink);
+}
+
+.markdown-editor--linked-ref,
+.markdown-editor--linked-ref .cm-editor {
+  min-height: 0;
+}
+
+.markdown-editor--linked-ref .cm-content {
+  padding: 4px 0;
+}
+
+.markdown-horizontal-rule {
+  display: inline-block;
+  width: 100%;
+  vertical-align: middle;
+  border-top: 1px solid var(--line);
+}
+
+.markdown-image {
+  display: inline-block;
+  max-width: 100%;
+  position: relative;
+  vertical-align: middle;
+}
+
+.markdown-image img {
+  display: block;
+  max-width: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.markdown-image-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  touch-action: none;
+  cursor: nwse-resize;
+  border-bottom: 2px solid var(--ink);
+  border-right: 2px solid var(--ink);
+  opacity: 0;
+}
+
+.markdown-image:hover .markdown-image-resize,
+.markdown-image:active .markdown-image-resize {
+  opacity: 0.6;
 }
 
 /* Autocomplete dropdown is fixed-positioned (position set inline) */
 .autocomplete-dropdown[style*="fixed"] {
   position: fixed !important;
-}
-
-[data-theme="dark"] .milkdown-editor .ProseMirror code {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-[data-theme="dark"] .milkdown-editor .ProseMirror pre {
-  background: rgba(255, 255, 255, 0.05);
-}
-
-.milkdown-editor--linked-ref {
-  min-height: 0;
-}
-
-.milkdown-editor .image-resize-handle {
-  background: white;
-  border: 1.5px solid #888;
-  border-radius: 2px;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-
-.milkdown-editor div:hover>.image-resize-handle {
-  opacity: 1;
-}
-
-[data-theme="dark"] .milkdown-editor .image-resize-handle {
-  background: #333;
-  border-color: #aaa;
-}
-
-.milkdown-editor--linked-ref .ProseMirror {
-  min-height: 0;
-  padding: 4px 6px;
-  border-radius: 10px;
-  background: transparent;
 }
 
 [data-theme="dark"] .eyebrow,

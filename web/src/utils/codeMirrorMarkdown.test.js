@@ -1,0 +1,89 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { history, undo } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { EditorState } from "@codemirror/state";
+import { noteMarkdownKeymap } from "../plugins/markdownKeymap.js";
+import { activeMarkdownBlock, toEditorBlockSpans } from "../plugins/markdownBlockHighlight.js";
+import { preserveMarkdownLineEndings, readMarkdown, replaceExternalMarkdown } from "./codeMirrorMarkdown.js";
+
+function editor(doc) {
+  const view = {
+    state: EditorState.create({
+      doc,
+      extensions: [markdown({ base: markdownLanguage, addKeymap: false }), history(), preserveMarkdownLineEndings(doc)],
+    }),
+    dispatch(transaction) {
+      view.state = transaction.startState ? transaction.state : view.state.update(transaction).state;
+    },
+  };
+  return view;
+}
+
+test("three plain Enter key commands leave exactly three source line endings", () => {
+  const view = editor("A");
+  view.dispatch({ selection: { anchor: 1 } });
+  for (let index = 0; index < 3; index += 1) {
+    const handled = noteMarkdownKeymap.some(({ key, run }) => key === "Enter" && run?.(view));
+    assert.ok(handled);
+  }
+  view.dispatch({ changes: { from: view.state.doc.length, insert: "B" } });
+  assert.equal(readMarkdown(view.state), "A\n\n\nB");
+});
+
+test("indent and dedent move the entire bullet subtree", () => {
+  const source = "- A\n- Parent\n  - Child\n- Next";
+  const view = editor(source);
+  view.dispatch({ selection: { anchor: source.indexOf("Parent") + 2 } });
+  const tab = noteMarkdownKeymap.find(({ key }) => key === "Tab");
+  assert.equal(tab.run(view), true);
+  assert.equal(readMarkdown(view.state), "- A\n  - Parent\n    - Child\n- Next");
+  assert.equal(tab.shift(view), true);
+  assert.equal(readMarkdown(view.state), source);
+});
+
+test("editing text preserves existing CRLF and mixed line endings", () => {
+  const source = "한국어\r\n\r\n\r\n다음\n\n문단\r끝";
+  const view = editor(source);
+  assert.equal(readMarkdown(view.state), source);
+  view.dispatch({ changes: { from: 0, to: 3, insert: "첫 문장" } });
+  assert.equal(readMarkdown(view.state), source.replace("한국어", "첫 문장"));
+  view.dispatch({ changes: { from: 4, to: 6 } });
+  assert.equal(readMarkdown(view.state), "첫 문장\r\n다음\n\n문단\r끝");
+  assert.equal(undo(view), true);
+  assert.equal(readMarkdown(view.state), source);
+});
+
+test("external reload retains source line endings and the next input uses that convention", () => {
+  const view = editor("old\n");
+  replaceExternalMarkdown(view, "A\r\n\r\n\r\nB");
+  assert.equal(readMarkdown(view.state), "A\r\n\r\n\r\nB");
+  view.dispatch({ changes: { from: view.state.doc.length, insert: "\nC" } });
+  assert.equal(readMarkdown(view.state), "A\r\n\r\n\r\nB\r\nC");
+});
+
+test("external reload maps the cursor through edits and does not move it for line-ending changes", () => {
+  const view = editor("A\n\n\n둘째 기록🌱");
+  const position = view.state.doc.toString().indexOf("기록");
+  view.dispatch({ selection: { anchor: position } });
+  replaceExternalMarkdown(view, "A\r\n\r\n\r\n둘째 기록🌱");
+  assert.equal(view.state.selection.main.head, position);
+  replaceExternalMarkdown(view, "앞 문단\r\n\r\n\r\n둘째 기록🌱");
+  assert.equal(view.state.selection.main.head, view.state.doc.toString().indexOf("기록"));
+});
+
+test("Rust byte ranges map to Unicode edit positions and select the nearest bullet", () => {
+  const text = "첫 글🌱\n\n\n- 평문\n  - 자식";
+  const parent = text.indexOf("-");
+  const child = text.lastIndexOf("-");
+  const byte = (index) => Buffer.byteLength(text.slice(0, index));
+  const spans = toEditorBlockSpans(text, [
+    { start: 0, end: byte(parent - 3) },
+    { start: byte(parent), end: byte(text.length) },
+    { start: byte(child - 2), end: byte(text.length) },
+  ]);
+  assert.equal(activeMarkdownBlock(spans, parent - 1, text.length), undefined);
+  assert.deepEqual(activeMarkdownBlock(spans, parent - 3, text.length, true), { from: 0, to: parent - 3 });
+  assert.deepEqual(activeMarkdownBlock(spans, parent + 2, text.length), { from: parent, to: text.length });
+  assert.deepEqual(activeMarkdownBlock(spans, child + 2, text.length), { from: child - 2, to: text.length });
+});

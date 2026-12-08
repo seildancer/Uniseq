@@ -14,6 +14,7 @@ export function useStreamDocumentState({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const loadedPageIdRef = useRef(null);
+  const loadSeqRef = useRef(0);
   const skipNextExistingPageHydrationRef = useRef(false);
   const [backedPageId, setBackedPageId] = useState(existingPageId ?? fallbackPageId);
   const [backedText, setBackedText] = useState("");
@@ -49,6 +50,7 @@ export function useStreamDocumentState({
   }, [existingPageId, fallbackPageId, shouldSkipFirstExistingPageHydration]);
 
   useEffect(() => {
+    const seq = ++loadSeqRef.current;
     if (!existingPageId) {
       setLoading(false);
       return;
@@ -66,14 +68,14 @@ export function useStreamDocumentState({
     let active = true;
     invoke("page_content", { pageId: backedPageId })
       .then((result) => {
-        if (!active) return;
+        if (!active || seq !== loadSeqRef.current) return;
         loadedPageIdRef.current = backedPageId;
         setBackedText(result.text);
         setBackedRevision(result.revision);
         setLoading(false);
       })
       .catch((error) => {
-        if (!active) return;
+        if (!active || seq !== loadSeqRef.current) return;
         setLoading(false);
         if (error?.code === "missing_page") {
           loadedPageIdRef.current = null;
@@ -117,6 +119,7 @@ export function useStreamDocumentState({
     flushSync(() => {
       setBackedText(snapshot.text);
       setBackedRevision(snapshot.revision);
+      setLoading(false);
     });
   }
 

@@ -938,58 +938,6 @@ where
     })
 }
 
-struct SyncFileGuard<'a> {
-    app: &'a AppHandle,
-    event: super::sync_editor::FileLock,
-}
-
-impl<'a> SyncFileGuard<'a> {
-    fn new(
-        app: &'a AppHandle,
-        root: &Path,
-        page_id: &PageId,
-        waiting: impl FnOnce(),
-    ) -> Option<Self> {
-        let state = app.state::<super::AppState>();
-        let (event, receiver) =
-            state
-                .sync_editors
-                .lock()
-                .unwrap()
-                .lock(super::sync_editor::EditorFile {
-                    root: super::workspace_path_to_string(root),
-                    page_id: super::page_id_to_string(page_id),
-                });
-        let guard = Self { app, event };
-        if let Some(receiver) = receiver {
-            waiting();
-            if app.emit("sync-file-prepare", &guard.event).is_err()
-                || !receiver
-                    .recv_timeout(Duration::from_secs(5))
-                    .unwrap_or(false)
-            {
-                return None;
-            }
-            state
-                .sync_editors
-                .lock()
-                .unwrap()
-                .start_sync(guard.event.id);
-        }
-        Some(guard)
-    }
-}
-
-impl Drop for SyncFileGuard<'_> {
-    fn drop(&mut self) {
-        let state = self.app.state::<super::AppState>();
-        let notify_frontend = state.sync_editors.lock().unwrap().unlock(self.event.id);
-        if notify_frontend {
-            let _ = self.app.emit("sync-file-finished", &self.event);
-        }
-    }
-}
-
 #[cfg(test)]
 fn sync_once_with_progress<F>(
     root: &Path,
@@ -999,7 +947,7 @@ fn sync_once_with_progress<F>(
 where
     F: FnMut(SyncProgress),
 {
-    sync_workspace_files(root, provider, None, None, None, progress)
+    sync_workspace_files(root, provider, None, None, SyncScope::General, progress)
 }
 
 pub fn sync_open_workspace<F>(
@@ -1012,7 +960,20 @@ pub fn sync_open_workspace<F>(
 where
     F: FnMut(SyncProgress),
 {
-    sync_workspace_files(root, provider, Some(app), cancelled, None, progress)
+    sync_workspace_files(
+        root,
+        provider,
+        Some(app),
+        cancelled,
+        SyncScope::General,
+        progress,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SyncScope<'a> {
+    General,
+    EditorSaves(&'a BTreeSet<PathBuf>),
 }
 
 fn sync_workspace_files<F>(
@@ -1020,7 +981,7 @@ fn sync_workspace_files<F>(
     provider: &dyn SyncProvider,
     app: Option<&AppHandle>,
     cancelled: Option<&AtomicBool>,
-    local_paths: Option<&BTreeSet<PathBuf>>,
+    scope: SyncScope<'_>,
     mut progress: F,
 ) -> SyncResult<SyncRunSummary>
 where
@@ -1046,7 +1007,8 @@ where
     }
 
     let mut state = read_sync_state(root)?;
-    let (remote_by_path, all_paths) = if let Some(paths) = local_paths {
+    let scoped = matches!(scope, SyncScope::EditorSaves(_));
+    let (remote_by_path, all_paths) = if let SyncScope::EditorSaves(paths) = scope {
         let paths = paths
             .iter()
             .filter(|path| !should_skip_path(path))
@@ -1084,14 +1046,12 @@ where
             path: None,
             detail: Some("Listing local files".to_owned()),
         });
-        let mut all_paths = BTreeSet::new();
-        all_paths.extend(
-            collect_local_file_entries(root)?
-                .into_iter()
-                .map(|entry| entry.remote_path),
-        );
-        all_paths.extend(remote_by_path.keys().cloned());
-        all_paths.extend(state.files.keys().cloned());
+        let all_paths = collect_local_file_entries(root)?
+            .into_iter()
+            .map(|entry| entry.remote_path)
+            .chain(remote_by_path.keys().cloned())
+            .chain(state.files.keys().cloned())
+            .collect();
         (Some(remote_by_path), all_paths)
     };
     let total = all_paths.len();
@@ -1121,32 +1081,9 @@ where
                 break;
             }
             let relative = path_from_remote(&path)?;
-            let page_id = PageId::from_workspace_path(&relative).ok();
-            let mut file_guard = match (app, &page_id) {
-                (Some(app), Some(page_id)) => {
-                    let guard = SyncFileGuard::new(app, root, page_id, || {
-                        progress(SyncProgress {
-                            show_count,
-                            operation: SyncProgressOperation::Sync,
-                            phase: SyncProgressPhase::Waiting,
-                            current: completed,
-                            total,
-                            path: Some(path.clone()),
-                            detail: Some(format!("Waiting for local edits to save · {path}")),
-                        });
-                    });
-                    if guard.is_none() {
-                        deferred = true;
-                        continue;
-                    }
-                    guard
-                }
-                _ => None,
-            };
-            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-                break;
-            }
             let local_bytes = if let Some(app) = app {
+                // Copy the saved file while app writes are serialized. Network I/O
+                // uses that copy and can overlap with the next editor save.
                 let state = app.state::<super::AppState>();
                 let controller = state.controller.lock().unwrap();
                 if !controller
@@ -1155,10 +1092,19 @@ where
                 {
                     break;
                 }
+                if !scoped && editor_is_active(&state, root, &relative) {
+                    deferred = true;
+                    continue;
+                }
                 read_local_file(root, &relative)?
             } else {
                 read_local_file(root, &relative)?
             };
+            if scoped && local_bytes.is_none() {
+                // A save notification only authorizes an upload. A removal has
+                // its own workspace change notification or is found by a full sync.
+                continue;
+            }
             let local = local_bytes.as_deref().map(LocalFileMeta::from_bytes);
             let previous = state.files.get(&path).cloned();
             let base = previous
@@ -1226,9 +1172,7 @@ where
                         base_remote_version: base.map(str::to_owned),
                     });
                     match result {
-                        Err(error)
-                            if local_paths.is_some() && base.is_some() && error.file_missing =>
-                        {
+                        Err(error) if scoped && base.is_some() && error.file_missing => {
                             insert_conflict(&mut state, &path, Some(local.hash), None);
                         }
                         Err(error) => return Err(error),
@@ -1241,34 +1185,38 @@ where
                             );
                         }
                         Ok(PushResult::Conflict { .. }) => {
-                            reconcile_file_conflict(root, provider, &mut state, &path, now)?;
+                            reconcile_file_conflict(root, provider, &mut state, &path, now, app)?;
                         }
                     }
                 }
-                (local, Some(_remote), _previous, false, true) => {
-                    let blob = provider.pull(&path)?;
+                (local, remote, _previous, false, true) => {
+                    let blob = remote.map(|_| provider.pull(&path)).transpose()?;
                     if !apply_remote_file(
                         root,
                         &path,
                         local.as_ref(),
-                        Some(&blob.content),
+                        blob.as_ref().map(|blob| blob.content.as_slice()),
                         app,
                         cancelled,
-                        &mut file_guard,
                     )? {
                         deferred = true;
                         continue;
                     }
-                    let updated = LocalFileMeta::from_bytes(&blob.content);
-                    pulled += 1;
                     state.conflicts.remove(&path);
-                    state.files.insert(
-                        path.clone(),
-                        synced_state(Some(blob.meta.remote_version), &updated, now),
-                    );
+                    if let Some(blob) = blob {
+                        let updated = LocalFileMeta::from_bytes(&blob.content);
+                        pulled += 1;
+                        state.files.insert(
+                            path.clone(),
+                            synced_state(Some(blob.meta.remote_version), &updated, now),
+                        );
+                    } else {
+                        deleted_local += 1;
+                        state.files.remove(&path);
+                    }
                 }
                 (Some(_local), Some(_remote), _previous, true, true) => {
-                    reconcile_file_conflict(root, provider, &mut state, &path, now)?;
+                    reconcile_file_conflict(root, provider, &mut state, &path, now, app)?;
                 }
                 (None, Some(remote), Some(_previous), true, false) => {
                     let result = provider.delete(DeleteFileRequest {
@@ -1276,10 +1224,6 @@ where
                         base_remote_version: Some(remote.to_owned()),
                     });
                     match result {
-                        Err(error) if local_paths.is_some() && error.file_missing => {
-                            state.conflicts.remove(&path);
-                            state.files.remove(&path);
-                        }
                         Err(error) => return Err(error),
                         Ok(PushResult::Accepted { .. }) => {
                             deleted_remote += 1;
@@ -1291,27 +1235,10 @@ where
                         }
                     }
                 }
-                (Some(local), None, Some(_previous), false, true) => {
-                    if !apply_remote_file(
-                        root,
-                        &path,
-                        Some(&local),
-                        None,
-                        app,
-                        cancelled,
-                        &mut file_guard,
-                    )? {
-                        deferred = true;
-                        continue;
-                    }
-                    deleted_local += 1;
-                    state.conflicts.remove(&path);
-                    state.files.remove(&path);
-                }
                 (Some(local), None, Some(_previous), true, true) => {
                     insert_conflict(&mut state, &path, Some(local.hash), None);
                 }
-                (Some(local), Some(remote), _previous, false, false) if local_paths.is_none() => {
+                (Some(local), Some(remote), _previous, false, false) if !scoped => {
                     state.conflicts.remove(&path);
                     state.files.insert(
                         path.clone(),
@@ -1348,10 +1275,7 @@ where
         return Err(error);
     }
 
-    if local_paths.is_none()
-        && !deferred
-        && !cancelled.is_some_and(|flag| flag.load(Ordering::Acquire))
-    {
+    if !scoped && !deferred && !cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         state.last_synced_at = Some(now);
     }
     state.last_error = None;
@@ -1746,6 +1670,21 @@ fn read_local_file(root: &Path, relative: &Path) -> SyncResult<Option<Vec<u8>>> 
     }
 }
 
+// Call while holding the workspace controller lock shared with editor registration.
+fn editor_is_active(state: &super::AppState, root: &Path, relative: &Path) -> bool {
+    let Ok(page_id) = PageId::from_workspace_path(relative) else {
+        return false;
+    };
+    state
+        .sync_editors
+        .lock()
+        .unwrap()
+        .contains(&super::sync_editor::EditorFile {
+            root: super::workspace_path_to_string(root),
+            page_id: super::page_id_to_string(&page_id),
+        })
+}
+
 fn apply_remote_file(
     root: &Path,
     path: &str,
@@ -1753,7 +1692,6 @@ fn apply_remote_file(
     content: Option<&[u8]>,
     app: Option<&AppHandle>,
     cancelled: Option<&AtomicBool>,
-    file_guard: &mut Option<SyncFileGuard<'_>>,
 ) -> SyncResult<bool> {
     let state = app.map(|app| app.state::<super::AppState>());
     let controller = state.as_ref().map(|state| state.controller.lock().unwrap());
@@ -1768,26 +1706,30 @@ fn apply_remote_file(
         None => None,
     };
     let relative = path_from_remote(path)?;
+    if state
+        .as_ref()
+        .is_some_and(|state| editor_is_active(state, root, &relative))
+    {
+        return Ok(false);
+    }
+    let page = PageId::from_workspace_path(&relative).is_ok();
     let current = read_local_file(root, &relative)?;
     if current.as_deref().map(LocalFileMeta::from_bytes).as_ref() != expected {
         return Ok(false);
     }
     match content {
         Some(content) => {
-            if file_guard.is_some() && std::str::from_utf8(content).is_err() {
+            if page && session.is_some() && std::str::from_utf8(content).is_err() {
                 return Err(SyncError::new(format!("remote page '{path}' is not UTF-8")));
             }
             write_file_atomically(&root.join(&relative), content)?;
         }
         None => remove_workspace_file(root, path)?,
     }
-    if let Some(guard) = file_guard {
-        guard.event.changed = true;
-        if let Some(session) = session {
-            session
-                .reconcile_workspace_file(relative)
-                .map_err(|error| SyncError::new(error.to_string()))?;
-        }
+    if page && let Some(session) = session {
+        session
+            .reconcile_workspace_file(relative)
+            .map_err(|error| SyncError::new(error.to_string()))?;
     }
     Ok(true)
 }
@@ -1886,9 +1828,14 @@ fn reconcile_file_conflict(
     state: &mut SyncState,
     path: &str,
     now: u64,
+    app: Option<&AppHandle>,
 ) -> SyncResult<()> {
     let remote = provider.pull(path)?;
-    let content = fs::read(root.join(path_from_remote(path)?))?;
+    let content = {
+        let state = app.map(|app| app.state::<super::AppState>());
+        let _controller = state.as_ref().map(|state| state.controller.lock().unwrap());
+        fs::read(root.join(path_from_remote(path)?))?
+    };
     let local = LocalFileMeta {
         hash: hash_bytes(&content),
         size: content.len() as u64,
@@ -2046,8 +1993,15 @@ fn normalize_bearer_token(token: Option<String>) -> Option<String> {
         .filter(|token| !token.is_empty())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LocalWriteKind {
+    EditorSave,
+    WorkspaceChange,
+}
+
 pub enum SyncLoopMessage {
-    LocalWrite(Vec<PathBuf>),
+    EditorSaved(Vec<PathBuf>),
+    WorkspaceChanged,
     FocusChanged,
     Stop,
 }
@@ -2062,25 +2016,26 @@ pub fn run_sync_loop(
     let check_interval = Duration::from_secs(5);
     let state = app.state::<super::AppState>();
     let window_focused = || state.window_focused.load(Ordering::Acquire);
-    let mut startup_pending = true;
+    let mut general_requested = true;
     let mut next_full_sync_at = Instant::now();
 
     let mut pending_paths = BTreeSet::new();
     let mut retry_local_at = None;
-    let run = |paths: Option<&BTreeSet<PathBuf>>| {
+    let run = |scope: SyncScope<'_>| {
         let Ok(_guard) = sync_lock.try_lock() else {
             return None;
         };
-        let result = do_background_sync(&root, &app, &cancelled, paths, |progress| {
+        let result = do_background_sync(&root, &app, &cancelled, scope, |progress| {
             let _ = app.emit(super::SYNC_PROGRESS_EVENT, &progress);
         });
         if cancelled.load(Ordering::Acquire) {
-            return Some(false);
+            return Some((false, false));
         }
         let error = result
             .as_ref()
             .err()
             .map(|error| error.message().to_owned());
+        let failed = error.is_some();
         let complete = result.as_ref().is_ok_and(|(_, deferred)| !deferred);
         let status = result
             .map(|(status, _)| status)
@@ -2094,25 +2049,27 @@ pub fn run_sync_loop(
             BackgroundSyncFinished {
                 root: super::workspace_path_to_string(&root),
                 error,
-                full: paths.is_none(),
+                full: !matches!(scope, SyncScope::EditorSaves(_)),
             },
         );
-        Some(complete)
+        Some((complete, failed))
     };
 
     while !cancelled.load(Ordering::Acquire) {
-        let full_deadline = (startup_pending || window_focused()).then_some(next_full_sync_at);
+        let full_deadline = (general_requested || window_focused()).then_some(next_full_sync_at);
         let deadline = [full_deadline, retry_local_at].into_iter().flatten().min();
         let message = match deadline {
             Some(deadline) => rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
             None => rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
         match message {
-            Ok(SyncLoopMessage::LocalWrite(paths)) => {
+            Ok(SyncLoopMessage::EditorSaved(paths)) => {
                 pending_paths.extend(paths);
-                if retry_local_at.is_none() {
-                    retry_local_at = Some(Instant::now());
-                }
+                retry_local_at.get_or_insert_with(Instant::now);
+            }
+            Ok(SyncLoopMessage::WorkspaceChanged) => {
+                general_requested = true;
+                next_full_sync_at = Instant::now();
             }
             Ok(SyncLoopMessage::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(SyncLoopMessage::FocusChanged) | Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -2123,10 +2080,10 @@ pub fn run_sync_loop(
             break;
         }
         let now = Instant::now();
-        if (startup_pending || window_focused()) && now >= next_full_sync_at {
+        if (general_requested || window_focused()) && now >= next_full_sync_at {
             next_full_sync_at = now + check_interval;
-            if run(None).is_some() {
-                startup_pending = false;
+            if let Some((_, failed)) = run(SyncScope::General) {
+                general_requested = failed;
             }
             let finished_at = Instant::now();
             if finished_at >= next_full_sync_at {
@@ -2134,12 +2091,12 @@ pub fn run_sync_loop(
             }
         }
         if retry_local_at.is_some_and(|retry| Instant::now() >= retry) {
-            retry_local_at = match run(Some(&pending_paths)) {
-                Some(true) => {
+            retry_local_at = match run(SyncScope::EditorSaves(&pending_paths)) {
+                Some((true, _)) => {
                     pending_paths.clear();
                     None
                 }
-                Some(false) => Some(Instant::now() + Duration::from_secs(5)),
+                Some((false, _)) => Some(Instant::now() + Duration::from_secs(5)),
                 None => Some(Instant::now() + Duration::from_millis(500)),
             };
         }
@@ -2157,7 +2114,7 @@ fn do_background_sync<F>(
     root: &Path,
     app: &AppHandle,
     cancelled: &AtomicBool,
-    paths: Option<&BTreeSet<PathBuf>>,
+    scope: SyncScope<'_>,
     mut progress: F,
 ) -> SyncResult<(Option<SyncStatus>, bool)>
 where
@@ -2177,7 +2134,7 @@ where
         &provider,
         Some(app),
         Some(cancelled),
-        paths,
+        scope,
         &mut progress,
     ) {
         Err(error) if error.auth_expired && !cancelled.load(Ordering::Acquire) => {
@@ -2193,7 +2150,7 @@ where
                 &new_provider,
                 Some(app),
                 Some(cancelled),
-                paths,
+                scope,
                 progress,
             )
         }
@@ -2296,9 +2253,12 @@ mod tests {
     }
 
     #[test]
-    fn scoped_sync_pushes_only_the_saved_path_without_listing_remote_files() {
-        struct ScopedProvider;
-        impl SyncProvider for ScopedProvider {
+    fn editor_save_uploads_its_snapshot_and_the_next_save_advances_from_it() {
+        struct ScopedProvider<'a> {
+            root: &'a Path,
+            push_calls: AtomicU64,
+        }
+        impl SyncProvider for ScopedProvider<'_> {
             fn list(&self) -> SyncResult<Vec<RemoteFileMeta>> {
                 panic!("a scoped write must not list the workspace");
             }
@@ -2307,10 +2267,22 @@ mod tests {
             }
             fn push(&self, request: PushFileRequest) -> SyncResult<PushResult> {
                 assert_eq!(request.path, "pages/A.md");
-                assert_eq!(request.base_remote_version.as_deref(), Some("v1"));
-                assert_eq!(request.content, b"current");
+                let remote_version = match self.push_calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        assert_eq!(request.base_remote_version.as_deref(), Some("v1"));
+                        assert_eq!(request.content, b"current");
+                        fs::write(self.root.join("pages/A.md"), b"next save").unwrap();
+                        "v2"
+                    }
+                    1 => {
+                        assert_eq!(request.base_remote_version.as_deref(), Some("v2"));
+                        assert_eq!(request.content, b"next save");
+                        "v3"
+                    }
+                    _ => panic!("only two uploads are expected"),
+                };
                 Ok(PushResult::Accepted {
-                    remote_version: "v2".to_owned(),
+                    remote_version: remote_version.to_owned(),
                     updated_at: None,
                 })
             }
@@ -2322,16 +2294,58 @@ mod tests {
         let root = conflict_test_workspace("uniseq-scope-push", b"current", Some(b"previous"));
         fs::write(root.join("pages/Unrelated.md"), b"other local edit").unwrap();
         let paths = BTreeSet::from([PathBuf::from("pages/A.md")]);
-        let summary =
-            sync_workspace_files(&root, &ScopedProvider, None, None, Some(&paths), |_| {}).unwrap();
-        assert_eq!(summary.pushed, 1);
-        let state = read_sync_state(&root).unwrap();
-        assert_eq!(
-            state.files["pages/A.md"].remote_version.as_deref(),
-            Some("v2")
+        let provider = ScopedProvider {
+            root: &root,
+            push_calls: AtomicU64::new(0),
+        };
+        for (saved, version) in [(b"current".as_slice(), "v2"), (b"next save", "v3")] {
+            let summary = sync_workspace_files(
+                &root,
+                &provider,
+                None,
+                None,
+                SyncScope::EditorSaves(&paths),
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(summary.pushed, 1);
+            let state = read_sync_state(&root).unwrap();
+            let synced = &state.files["pages/A.md"];
+            assert_eq!(synced.remote_version.as_deref(), Some(version));
+            assert_eq!(synced.local_hash, hash_bytes(saved));
+            assert_eq!(fs::read(root.join("pages/A.md")).unwrap(), b"next save");
+            assert!(!state.files.contains_key("pages/Unrelated.md"));
+            assert_eq!(state.last_synced_at, None);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_editor_save_does_not_delete_the_remote_file() {
+        let root = conflict_test_workspace("uniseq-stale-save", b"current", Some(b"previous"));
+        fs::remove_file(root.join("pages/A.md")).unwrap();
+        let paths = BTreeSet::from([PathBuf::from("pages/A.md")]);
+        let provider = MockProvider {
+            list_result: Err(SyncError::new("a scoped write must not list the workspace")),
+        };
+
+        let summary = sync_workspace_files(
+            &root,
+            &provider,
+            None,
+            None,
+            SyncScope::EditorSaves(&paths),
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!((summary.pushed, summary.deleted_remote), (0, 0));
+        assert!(
+            read_sync_state(&root)
+                .unwrap()
+                .files
+                .contains_key("pages/A.md")
         );
-        assert!(!state.files.contains_key("pages/Unrelated.md"));
-        assert_eq!(state.last_synced_at, None);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2585,7 +2599,7 @@ mod tests {
     }
 
     #[test]
-    fn download_does_not_overwrite_a_local_edit_made_after_comparison() {
+    fn periodic_download_does_not_overwrite_a_local_edit_made_after_comparison() {
         let root = conflict_test_workspace("download-local-edit", b"old", Some(b"old"));
         let provider = FileProvider {
             content: b"remote edit".to_vec(),
@@ -2595,13 +2609,21 @@ mod tests {
             push_calls: Default::default(),
         };
         let path = root.join("pages/A.md");
-        let summary = sync_once_with_progress(&root, &provider, |progress| {
-            if progress.phase == SyncProgressPhase::Pulling {
-                fs::write(&path, b"new local edit").unwrap();
-            }
-        })
+        let summary = sync_workspace_files(
+            &root,
+            &provider,
+            None,
+            None,
+            SyncScope::General,
+            |progress| {
+                if progress.phase == SyncProgressPhase::Pulling {
+                    fs::write(&path, b"new local edit").unwrap();
+                }
+            },
+        )
         .unwrap();
         assert_eq!(summary.pulled, 0);
+        assert!(summary.deferred);
         assert_eq!(fs::read(&path).unwrap(), b"new local edit");
         assert_eq!(
             read_sync_state(&root).unwrap().files["pages/A.md"]

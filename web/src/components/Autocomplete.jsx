@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { editorViewCtx } from "@milkdown/core";
+import { EditorSelection } from "@codemirror/state";
 import { invoke } from "@tauri-apps/api/core";
 import pageLeafName from "../utils/pageLeafName";
 import { pageRefBody, pageRefLabel } from "../utils/pageRefs.js";
@@ -22,7 +22,7 @@ export default function AutocompleteEditor({
   get,
   pages,
   children,
-  className = "milkdown-editor",
+  className = "markdown-editor",
   onFocusChange = null,
 }) {
   const [autocomplete, setAutocomplete] = useState(null);
@@ -36,15 +36,13 @@ export default function AutocompleteEditor({
   }
 
   function getBlockInfo() {
-    const editor = get();
-    if (!editor) return null;
-    const view = editor.action((ctx) => ctx.get(editorViewCtx));
-    if (!view.editable) return null;
+    const view = get();
+    if (!view || view.state.readOnly || view.composing) return null;
     if (isSelectionInsideCode(view.state)) return null;
-    const { from } = view.state.selection;
-    const $from = view.state.selection.$from;
-    const blockStart = $from.start($from.depth);
-    const textBefore = view.state.doc.textBetween(blockStart, from, "");
+    const { from, empty } = view.state.selection.main;
+    if (!empty) return null;
+    const blockStart = view.state.doc.lineAt(from).from;
+    const textBefore = view.state.sliceDoc(blockStart, from);
     return { view, from, blockStart, textBefore };
   }
 
@@ -66,6 +64,7 @@ export default function AutocompleteEditor({
     const createName = suggestions.length === 0 && trigger.query.length > 0 ? trigger.query : null;
     if (!suggestions.length && !createName) { setAutocomplete(null); return; }
     const coords = view.coordsAtPos(from);
+    if (!coords) return;
     setAutocomplete((prev) => {
       const maxIdx = suggestions.length - 1 + (createName ? 1 : 0);
       const sameStart = prev?.blockStart === blockStart && prev?.triggerStart === trigger.triggerStart;
@@ -88,24 +87,22 @@ export default function AutocompleteEditor({
       invoke("create_page", { pageId: `pages:${autocomplete.createName}` }).catch(console.error);
     }
     const replacement = trigger.kind === "bracket" ? `[[${name}]]` : `#${name}`;
-    view.dispatch(
-      view.state.tr.replaceWith(blockStart + trigger.triggerStart, from, view.state.schema.text(replacement))
-    );
+    const start = blockStart + trigger.triggerStart;
+    view.dispatch({
+      changes: { from: start, to: from, insert: replacement },
+      selection: EditorSelection.cursor(start + replacement.length),
+      userEvent: "input.complete",
+    });
     view.focus();
     setAutocomplete(null);
     suppressNextCheckRef.current = true;
   }
 
   function focusEditorFromChrome(event) {
-    if (event.target.closest?.(".ProseMirror")) {
+    if (event.target.closest?.(".cm-editor")) {
       return;
     }
-    const editor = get();
-    if (!editor) {
-      return;
-    }
-    const view = editor.action((ctx) => ctx.get(editorViewCtx));
-    view.focus();
+    get()?.focus();
   }
 
   useEffect(() => {
@@ -151,7 +148,7 @@ export default function AutocompleteEditor({
         requestAnimationFrame(checkAutocomplete);
       }}
       onKeyDownCapture={(e) => {
-        if (!autocomplete) return;
+        if (!autocomplete || e.nativeEvent.isComposing || get()?.composing) return;
         if (e.key === "ArrowDown") {
           e.preventDefault();
           e.stopPropagation();

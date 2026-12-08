@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import MilkdownMarkdownEditor from "./MilkdownMarkdownEditor";
+import { useEffect, useRef } from "react";
+import CodeMirrorMarkdownEditor from "./CodeMirrorMarkdownEditor";
 import { useMarkdownEditorBridge } from "../hooks/useMarkdownEditorBridge";
 import { useEditorPersistence } from "../hooks/useEditorPersistence";
 import { useStreamDocumentState } from "../hooks/useStreamDocumentState";
@@ -17,14 +17,12 @@ function BackedStreamEditor({
   onFocusChange,
 }) {
   const { flushRef, onMarkdownUpdatedRef, editorGetRef, getEditor } = useMarkdownEditorBridge();
-  const [isFocused, setIsFocused] = useState(false);
 
   useEditorPersistence({
     get: getEditor,
     text,
     revision,
     pageId,
-    isFocused,
     flushRef,
     onMarkdownUpdatedRef,
     onConflict,
@@ -32,7 +30,7 @@ function BackedStreamEditor({
   });
 
   return (
-    <MilkdownMarkdownEditor
+    <CodeMirrorMarkdownEditor
       documentKey={pageId}
       revision={revision}
       onSyncReload={onSyncReload}
@@ -43,10 +41,7 @@ function BackedStreamEditor({
       onMarkdownUpdatedRef={onMarkdownUpdatedRef}
       editorGetRef={editorGetRef}
       focusEditorRef={focusEditorRef}
-      onFocusChange={(focused) => {
-        setIsFocused(focused);
-        onFocusChange?.(focused);
-      }}
+      onFocusChange={onFocusChange}
     />
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import MilkdownMarkdownEditor from "./components/MilkdownMarkdownEditor";
+import CodeMirrorMarkdownEditor from "./components/CodeMirrorMarkdownEditor";
 import { useMarkdownEditorBridge } from "./hooks/useMarkdownEditorBridge";
 import { useBlockEditorPersistence } from "./hooks/useBlockEditorPersistence";
 
@@ -32,7 +32,7 @@ export default function BlockEditor({
 
   return (
     <div className="linked-ref-mini-editor">
-      <MilkdownMarkdownEditor
+      <CodeMirrorMarkdownEditor
         documentKey={editorKey}
         syncPageId={entry.source_page_id}
         revision={entry.block.handle.source_page_revision}
@@ -47,7 +47,7 @@ export default function BlockEditor({
           setIsFocused(focused);
           onFocusChange?.(focused);
         }}
-        className="milkdown-editor milkdown-editor--linked-ref"
+        className="markdown-editor markdown-editor--linked-ref"
       />
     </div>
   );

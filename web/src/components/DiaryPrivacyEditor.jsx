@@ -36,7 +36,7 @@ export default function DiaryPrivacyEditor({ className, privacy, isDiary, requir
           privacy={privacy}
           variant="entry"
           onUnlock={() => {
-            wrapperRef.current?.querySelector(".ProseMirror")?.focus({ preventScroll: true });
+            wrapperRef.current?.querySelector(".cm-content")?.focus({ preventScroll: true });
           }}
         />
       ) : null}
