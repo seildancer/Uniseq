@@ -4271,15 +4271,9 @@ export default function App() {
             </button>
             {menuOpen && (
               <div className="topbar-settings">
-                <button
-                  className="topbar-menu-item"
-                  type="button"
-                  onClick={() => {
-                    setDarkMode((d) => !d);
-                    setMenuOpen(false);
-                  }}
-                >
-                  {darkMode ? "Light mode" : "Dark mode"}
+                <div className="settings-group-label">Workspace</div>
+                <button className="topbar-menu-item" type="button" onClick={openInfoModal}>
+                  Workspace info
                 </button>
                 <button
                   className="topbar-menu-item"
@@ -4295,6 +4289,26 @@ export default function App() {
                 <button
                   className="topbar-menu-item"
                   type="button"
+                  disabled={busyAction === "find-empty" || busyAction === "remove-empty"}
+                  onClick={() => void openRemoveEmptyModal()}
+                >
+                  {busyAction === "find-empty" ? "Checking..." : "Review empty files"}
+                </button>
+                <div className="topbar-menu-divider" />
+                <div className="settings-group-label">Preferences</div>
+                <button
+                  className="topbar-menu-item settings-theme-row"
+                  type="button"
+                  role="switch"
+                  aria-checked={darkMode}
+                  onClick={() => setDarkMode((enabled) => !enabled)}
+                >
+                  Dark mode
+                  <span className="settings-switch" aria-hidden="true" />
+                </button>
+                <button
+                  className="topbar-menu-item"
+                  type="button"
                   onClick={() => {
                     diaryPrivacy.lockDiary();
                     setMenuOpen(false);
@@ -4302,23 +4316,6 @@ export default function App() {
                   }}
                 >
                   Reset diary PIN
-                </button>
-                <button
-                  className="topbar-menu-item"
-                  type="button"
-                  onClick={openInfoModal}
-                >
-                  Info
-                </button>
-                <button
-                  className="topbar-menu-item"
-                  type="button"
-                  disabled={busyAction === "find-empty" || busyAction === "remove-empty"}
-                  onClick={() => {
-                    void openRemoveEmptyModal();
-                  }}
-                >
-                  {busyAction === "find-empty" ? "Checking..." : "Remove empty"}
                 </button>
                 <div className="topbar-menu-divider"></div>
                 <button
