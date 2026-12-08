@@ -237,7 +237,7 @@ export default function StreamView({
     if (isMobile && event.pointerType && event.pointerType !== "mouse") {
       return;
     }
-    if (event.target.closest?.(".ProseMirror")) {
+    if (event.target.closest?.(".cm-content")) {
       return;
     }
     if (event.button !== undefined && event.button !== 0) {
@@ -246,7 +246,7 @@ export default function StreamView({
 
     const didFocus = editorFocusRefs.current.get(editorKey)?.current?.({ atEnd: true });
     if (!didFocus) {
-      event.currentTarget.querySelector(".ProseMirror")?.focus();
+      event.currentTarget.querySelector(".cm-content")?.focus();
     }
     if (event.pointerType === "mouse") {
       event.preventDefault();

@@ -1,5 +1,4 @@
-import { useState } from "react";
-import MilkdownMarkdownEditor from "./components/MilkdownMarkdownEditor";
+import CodeMirrorMarkdownEditor from "./components/CodeMirrorMarkdownEditor";
 import { useMarkdownEditorBridge } from "./hooks/useMarkdownEditorBridge";
 import { useEditorPersistence } from "./hooks/useEditorPersistence";
 
@@ -17,14 +16,12 @@ function PageEditorInner({
   onFocusChange,
 }) {
   const { onMarkdownUpdatedRef, editorGetRef, getEditor } = useMarkdownEditorBridge();
-  const [isFocused, setIsFocused] = useState(false);
 
   useEditorPersistence({
     get: getEditor,
     text,
     revision,
     pageId,
-    isFocused,
     flushRef,
     onMarkdownUpdatedRef,
     onConflict,
@@ -32,7 +29,7 @@ function PageEditorInner({
   });
 
   return (
-    <MilkdownMarkdownEditor
+    <CodeMirrorMarkdownEditor
       documentKey={pageId}
       revision={revision}
       onStaleSnapshot={onStaleSnapshot}
@@ -43,15 +40,12 @@ function PageEditorInner({
       onMarkdownUpdatedRef={onMarkdownUpdatedRef}
       editorGetRef={editorGetRef}
       focusEditorRef={focusEditorRef}
-      onFocusChange={(focused) => {
-        setIsFocused(focused);
-        onFocusChange?.(focused);
-      }}
+      onFocusChange={onFocusChange}
     />
   );
 }
 
-export default function MilkdownEditor({
+export default function PageEditor({
   pageId,
   text,
   revision,

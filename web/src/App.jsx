@@ -51,7 +51,6 @@ import { useMobileKeyboard, useMobileKeyboardForced } from "./hooks/useMobileKey
 import { useDiaryPrivacy } from "./hooks/useDiaryPrivacy.js";
 import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
 import { coerceSyncProgress } from "./utils/syncProgress.js";
-import { finishSyncFile, isSyncFileLocked, prepareSyncFile } from "./utils/syncFileLock.js";
 import { resolveRemoteWorkspaceSelection, retainRemoteWorkspaceSelection } from "./utils/remoteWorkspace.js";
 import { attachTouchDragListeners, startLongPressTouchDrag } from "./utils/touchDrag.js";
 
@@ -951,7 +950,7 @@ export default function App() {
   const [foregroundSync, setForegroundSync] = useState(null);
   const [startupSyncError, setStartupSyncError] = useState(null);
   const manualSyncRunningRef = useRef(false);
-  const syncFileListenersReadyRef = useRef(Promise.resolve());
+  const backgroundSyncListenerReadyRef = useRef(Promise.resolve());
   const refreshSyncedFileRef = useRef(null);
   const [syncConflictDetail, setSyncConflictDetail] = useState(null);
   const [expandedPageIds, setExpandedPageIds] = useState({});
@@ -2570,6 +2569,8 @@ export default function App() {
       setSyncStatus(summary.status);
       if (summary.conflicts?.length > 0) {
         openSyncConflictsModal();
+      } else if (summary.deferred) {
+        showNotice("Some files are still being edited or changed during sync. They will be checked again.", "sync_deferred");
       }
       return summary;
     } catch (error) {
@@ -3772,7 +3773,7 @@ export default function App() {
   }
 
   function handlePageEditorWrapperPointerDown(event) {
-    if (event.target.closest?.(".ProseMirror")) {
+    if (event.target.closest?.(".cm-content")) {
       return;
     }
     if (event.button !== undefined && event.button !== 0) {
@@ -3781,7 +3782,7 @@ export default function App() {
 
     const didFocus = pageEditorFocusRef.current?.({ atEnd: true });
     if (!didFocus) {
-      event.currentTarget.querySelector(".ProseMirror")?.focus();
+      event.currentTarget.querySelector(".cm-content")?.focus();
     }
     if (event.pointerType === "mouse") {
       event.preventDefault();
@@ -3887,15 +3888,6 @@ export default function App() {
 
   useEffect(() => {
     const subscriptions = [
-      listen("sync-file-prepare", ({ payload }) => {
-        void (async () => {
-          const ready = await prepareSyncFile(payload).catch(() => false);
-          await invoke("acknowledge_sync_file", { id: payload.id, ready });
-        })().catch(console.error);
-      }),
-      listen("sync-file-finished", ({ payload }) => {
-        void finishSyncFile(payload, () => refreshSyncedFileRef.current(payload)).catch(console.error);
-      }),
       listen("sync-background-finished", ({ payload }) => {
         setSyncProgress((current) => (current?.operation === "sync" ? null : current));
         if (payload.full && startupSyncRootRef.current === payload.root) {
@@ -3907,8 +3899,8 @@ export default function App() {
         }
       }),
     ];
-    syncFileListenersReadyRef.current = Promise.all(subscriptions);
-    void syncFileListenersReadyRef.current.catch(console.error);
+    backgroundSyncListenerReadyRef.current = Promise.all(subscriptions);
+    void backgroundSyncListenerReadyRef.current.catch(console.error);
     return () => {
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten(), () => {});
     };
@@ -3927,7 +3919,7 @@ export default function App() {
       setStartupError(null);
 
         try {
-          await syncFileListenersReadyRef.current;
+          await backgroundSyncListenerReadyRef.current;
           const lastWorkspacePath = await invoke("get_last_workspace_path");
           if (!lastWorkspacePath) {
             if (isBootEffectMountedRef.current) {
@@ -3936,7 +3928,7 @@ export default function App() {
             return;
           }
 
-          await syncFileListenersReadyRef.current;
+          await backgroundSyncListenerReadyRef.current;
           startupSyncRootRef.current = lastWorkspacePath.replaceAll("\\", "/");
           await openWorkspaceRoot(lastWorkspacePath, { showStartupSyncStatus: true });
         } catch (error) {
@@ -4031,8 +4023,7 @@ export default function App() {
           }
         } else if (event.type === "pages_changed") {
           await loadWorkspaceLists().catch(() => { });
-          if (loadedPageId && event.page_ids.includes(loadedPageId)
-            && !isSyncFileLocked(workspace.root_path, loadedPageId)) {
+          if (loadedPageId && event.page_ids.includes(loadedPageId)) {
             await loadPageContent(loadedPageId).catch(() => { });
           }
           if (
@@ -4044,19 +4035,17 @@ export default function App() {
           }
         } else if (event.type === "page_removed") {
           await loadWorkspaceLists().catch(() => { });
-          const syncedRemoval = event.page_id === loadedPageIdRef.current
-            && isSyncFileLocked(workspace.root_path, event.page_id);
+          const currentPageRemoved = event.page_id === loadedPageIdRef.current;
           transformSelectionHistory((entry, index, currentIndex) =>
-            syncedRemoval && index === currentIndex
+            currentPageRemoved && index === currentIndex
               ? defaultStreamSelection()
               : removePageSelectionEntry(entry, event.page_id),
-          syncedRemoval ? defaultStreamSelection() : { kind: "page", pageId: "" });
+          currentPageRemoved ? defaultStreamSelection() : { kind: "page", pageId: "" });
           if (event.page_id === loadedPageId) {
             setSelectedPageText("");
             setSelectedPageRevision(null);
             setLinkedRefs([]);
             setLoadedPageId(null);
-            if (syncedRemoval) showNotice("The page was deleted during sync.", "synced_page_removed");
           }
           if (linkedRefs.some((entry) => entry.source_page_id === event.page_id)) {
             await loadPageLinkedRefs(loadedPageId).catch(() => { });

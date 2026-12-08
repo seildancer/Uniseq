@@ -280,7 +280,7 @@ impl WorkspaceSession {
         &self,
         handle: &BlockHandle,
         replacement_markdown: String,
-    ) -> Result<BlockSnapshot, CoreError> {
+    ) -> Result<BlockHandle, CoreError> {
         self.state
             .write()
             .unwrap()
@@ -530,7 +530,7 @@ impl WorkspaceSessionState {
         &mut self,
         handle: &BlockHandle,
         replacement_markdown: String,
-    ) -> Result<BlockSnapshot, CoreError> {
+    ) -> Result<BlockHandle, CoreError> {
         let old_states = self.page_event_states();
         let (page_id, location, workspace_path, next_text, next_block_span) = {
             let page = self
@@ -542,11 +542,9 @@ impl WorkspaceSessionState {
                     path: page.workspace_path.clone(),
                 });
             }
-            let Some(_block) = page.find_block_by_span(handle.block_span) else {
-                return Err(CoreError::StructuralConflict {
-                    path: page.workspace_path.clone(),
-                });
-            };
+            // A linked-reference edit can split its original block while the
+            // editor still owns the same source range. The page revision and
+            // exact UTF-8 boundaries keep subsequent writes anchored there.
             handle.block_span.validate_for_text(&page.text)?;
             let next_block_span = SourceSpan::new(
                 handle.block_span.start(),
@@ -568,26 +566,20 @@ impl WorkspaceSessionState {
         };
 
         let absolute_path = self.root.join(&workspace_path);
-        fs::write(&absolute_path, &next_text)
-            .map_err(|e| CoreError::io(absolute_path.clone(), &e))?;
         let new_page = page_from_markdown_in_location(page_id.clone(), location, next_text)?;
+        fs::write(&absolute_path, &new_page.text)
+            .map_err(|e| CoreError::io(absolute_path.clone(), &e))?;
+        let updated_handle = BlockHandle {
+            source_page_id: page_id,
+            source_page_revision: new_page.fingerprint,
+            block_span: next_block_span,
+        };
         self.cache.refresh_page_content(new_page);
-        let updated_block = self.with_read_api(|api| {
-            api.block_snapshot(&BlockHandle {
-                source_page_id: page_id.clone(),
-                source_page_revision: self
-                    .cache
-                    .page(&page_id)
-                    .expect("page exists immediately after refresh")
-                    .fingerprint,
-                block_span: next_block_span,
-            })
-        })?;
         let file_stamp = FileStamp::from_absolute_path(&absolute_path)?;
         self.apply_snapshot_delta(&[], [(workspace_path.clone(), file_stamp)]);
         self.emit_cache_diff(old_states);
         self.last_watch_error = None;
-        Ok(updated_block)
+        Ok(updated_handle)
     }
 
     fn drain_events(&mut self) -> Vec<WorkspaceEvent> {
@@ -2755,13 +2747,47 @@ mod tests {
             .remove(0);
 
         let updated_block = session
-            .write_block_markdown(&linked_ref.block.handle, "- after once [[Target]]\n".to_owned())
+            .write_block_markdown(
+                &linked_ref.block.handle,
+                "- after once [[Target]]\n".to_owned(),
+            )
             .unwrap();
 
         session
-            .write_block_markdown(&updated_block.handle, "- after twice [[Target]]\n".to_owned())
+            .write_block_markdown(&updated_block, "- after twice [[Target]]\n".to_owned())
             .unwrap();
 
-        assert_eq!(workspace.read_file("Referrer.md"), "- after twice [[Target]]\n");
+        assert_eq!(
+            workspace.read_file("Referrer.md"),
+            "- after twice [[Target]]\n"
+        );
+    }
+
+    #[test]
+    fn linked_plaintext_edits_can_split_records_without_consuming_the_separator() {
+        let workspace = TestWorkspace::new("uniseq-session");
+        workspace.write_file("Target.md", "");
+        workspace.write_file("Referrer.md", "첫 기록 [[Target]]\r\n\r\n\r\n다른 기록");
+        let session = WorkspaceSession::open(&workspace.root).unwrap();
+        let target = PageId::new(["Target"]).unwrap();
+        let linked = session.page_linked_refs(&target).unwrap().remove(0);
+        assert_eq!(linked.block.markdown, "첫 기록 [[Target]]");
+
+        let handle = session
+            .write_block_markdown(
+                &linked.block.handle,
+                "첫 기록\r\n\r\n\r\n새 기록 [[Target]]".into(),
+            )
+            .unwrap();
+        session
+            .write_block_markdown(&handle, "첫 기록\r\n\r\n\r\n둘째 기록 [[Target]]".into())
+            .unwrap();
+
+        assert_eq!(
+            workspace.read_file("Referrer.md"),
+            "첫 기록\r\n\r\n\r\n둘째 기록 [[Target]]\r\n\r\n\r\n다른 기록"
+        );
+        let refs = session.page_linked_refs(&target).unwrap();
+        assert_eq!(refs[0].block.markdown, "둘째 기록 [[Target]]");
     }
 }

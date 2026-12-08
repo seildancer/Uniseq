@@ -15,7 +15,7 @@ use uniseq_backend::{
     PageCreate, PageDeleteSubtree, PageId, PageLocation, PageMerge, PageMove, PageName, PageRename,
     PageSummary, RefHighlightSnapshot, SearchMatchField, SearchResult, SourceSpan,
     StreamPageCreate, StreamPageDelete, WatcherFallbackReason, WatcherMode, WorkspaceEvent,
-    WorkspaceSession, create_workspace_root, prepare_workspace_root,
+    WorkspaceSession, create_workspace_root, editor_block_spans, prepare_workspace_root,
 };
 
 mod ai;
@@ -472,23 +472,27 @@ impl WorkspaceController {
             format!("stream:journals/{today}"),
             "A block of text or an outliner block can be tagged to a #page".to_string(),
             None,
+            sync::LocalWriteKind::WorkspaceChange,
         );
         let _ = self.write_page_content(
             format!("stream:diary/{today}"),
             "`[[page]]` is another way to refer to a [[page]]".to_string(),
             None,
+            sync::LocalWriteKind::WorkspaceChange,
         );
         let _ = self.create_page("pages:page".to_string());
         let _ = self.write_page_content(
             "pages:page".to_string(),
             "We suggest timeless, persistent information to reside here.".to_string(),
             None,
+            sync::LocalWriteKind::WorkspaceChange,
         );
         let _ = self.create_page("pages:page/subpage".to_string());
         let _ = self.write_page_content(
             "pages:page/subpage".to_string(),
             "subpages can be made as well!".to_string(),
             None,
+            sync::LocalWriteKind::WorkspaceChange,
         );
     }
 
@@ -688,11 +692,20 @@ impl WorkspaceController {
         page_id: String,
         text: String,
         expected_revision: Option<FileFingerprintInputDto>,
+        write_kind: sync::LocalWriteKind,
     ) -> CommandResult<PageContentDto> {
         let page_id =
             parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
         let expected_revision = expected_revision.map(FileFingerprint::from);
         let session = self.session()?;
+        if write_kind == sync::LocalWriteKind::EditorSave
+            && expected_revision.is_none()
+            && let Ok(page) = session.page_summary(&page_id)
+        {
+            return Err(ErrorDto::from(CoreError::StructuralConflict {
+                path: page.workspace_path,
+            }));
+        }
         let result = match session.write_and_reparse(&page_id, text.clone(), expected_revision) {
             Ok(snapshot) => Ok(snapshot),
             Err(CoreError::MissingPage)
@@ -708,8 +721,11 @@ impl WorkspaceController {
                         date_name: page_id.leaf_name().clone(),
                     })
                     .map_err(ErrorDto::from)?;
-                self.notify_local_write(paths);
-                session.write_and_reparse(&page_id, text, None)
+                let written = session.write_and_reparse(&page_id, text, None);
+                if written.is_err() {
+                    self.notify_local_write(paths);
+                }
+                written
             }
             Err(error) => Err(error),
         }
@@ -718,7 +734,7 @@ impl WorkspaceController {
         if result.is_ok()
             && let Ok(page) = session.page_summary(&page_id)
         {
-            self.notify_local_write(vec![page.workspace_path]);
+            self.notify_sync_write(vec![page.workspace_path], write_kind);
         }
         result
     }
@@ -923,6 +939,7 @@ impl WorkspaceController {
                 len_bytes: revision.len_bytes,
                 content_hash: revision.content_hash,
             }),
+            sync::LocalWriteKind::WorkspaceChange,
         )?;
         Ok(())
     }
@@ -1083,17 +1100,17 @@ impl WorkspaceController {
         &self,
         handle: BlockHandleDto,
         replacement_markdown: String,
-    ) -> CommandResult<BlockSnapshotDto> {
+    ) -> CommandResult<BlockHandleDto> {
         let handle = BlockHandle::try_from(handle)?;
         let session = self.session()?;
         let result = session
             .write_block_markdown(&handle, replacement_markdown)
-            .map(BlockSnapshotDto::from)
+            .map(BlockHandleDto::from)
             .map_err(ErrorDto::from);
         if result.is_ok()
             && let Ok(page) = session.page_summary(&handle.source_page_id)
         {
-            self.notify_local_write(vec![page.workspace_path]);
+            self.notify_sync_write(vec![page.workspace_path], sync::LocalWriteKind::EditorSave);
         }
         result
     }
@@ -1237,10 +1254,18 @@ impl WorkspaceController {
     }
 
     fn notify_local_write(&self, paths: Vec<PathBuf>) {
+        self.notify_sync_write(paths, sync::LocalWriteKind::WorkspaceChange);
+    }
+
+    fn notify_sync_write(&self, paths: Vec<PathBuf>, kind: sync::LocalWriteKind) {
         if !paths.is_empty()
             && let Some(loop_) = &self.sync_loop
         {
-            let _ = loop_.sender.send(sync::SyncLoopMessage::LocalWrite(paths));
+            let message = match kind {
+                sync::LocalWriteKind::EditorSave => sync::SyncLoopMessage::EditorSaved(paths),
+                sync::LocalWriteKind::WorkspaceChange => sync::SyncLoopMessage::WorkspaceChanged,
+            };
+            let _ = loop_.sender.send(message);
         }
     }
 
@@ -2046,17 +2071,12 @@ async fn sync_now(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
 }
 
 #[tauri::command]
-fn acknowledge_sync_file(state: State<'_, AppState>, id: u64, ready: bool) {
-    state.sync_editors.lock().unwrap().acknowledge(id, ready);
-}
-
-#[tauri::command]
 fn register_sync_editor(
     state: State<'_, AppState>,
     root: String,
     page_id: String,
     editor_id: String,
-) -> CommandResult<SyncEditorRegistration> {
+) -> CommandResult<Option<FileFingerprintDto>> {
     let controller = state.controller.lock().unwrap();
     let session = controller.session()?;
     if workspace_path_to_string(&session.workspace_root()) != root {
@@ -2069,18 +2089,12 @@ fn register_sync_editor(
         Err(CoreError::MissingPage) => None,
         Err(error) => return Err(error.into()),
     };
-    let lock = state
+    state
         .sync_editors
         .lock()
         .unwrap()
         .register(sync_editor::EditorFile { root, page_id }, editor_id);
-    Ok(SyncEditorRegistration { lock, revision })
-}
-
-#[derive(Serialize)]
-struct SyncEditorRegistration {
-    lock: Option<sync_editor::FileLock>,
-    revision: Option<FileFingerprintDto>,
+    Ok(revision)
 }
 
 #[tauri::command]
@@ -2095,26 +2109,6 @@ fn unregister_sync_editor(
         .lock()
         .unwrap()
         .unregister(&sync_editor::EditorFile { root, page_id }, &editor_id);
-}
-
-fn require_sync_file_writable(
-    state: &AppState,
-    controller: &WorkspaceController,
-    page_id: &str,
-) -> CommandResult<()> {
-    let page_id = parse_page_id_input(page_id).map_err(|_| ErrorDto::invalid_page_id(page_id))?;
-    let file = sync_editor::EditorFile {
-        root: workspace_path_to_string(&controller.session()?.workspace_root()),
-        page_id: page_id_to_string(&page_id),
-    };
-    if state.sync_editors.lock().unwrap().blocks_writes(&file) {
-        return Err(ErrorDto {
-            code: "sync_file_locked",
-            message: "This file is being synchronized".to_owned(),
-            path: Some(file.page_id),
-        });
-    }
-    Ok(())
 }
 
 fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
@@ -2649,6 +2643,14 @@ fn page_content(state: State<'_, AppState>, page_id: String) -> CommandResult<Pa
 }
 
 #[tauri::command]
+async fn markdown_block_spans(text: String) -> CommandResult<Vec<SourceSpanDto>> {
+    Ok(editor_block_spans(&text).map_err(ErrorDto::from)?
+        .into_iter()
+        .map(SourceSpanDto::from)
+        .collect())
+}
+
+#[tauri::command]
 fn search_pages(
     state: State<'_, AppState>,
     page_query: String,
@@ -2669,8 +2671,12 @@ fn write_page_content(
     expected_revision: Option<FileFingerprintInputDto>,
 ) -> CommandResult<PageContentDto> {
     let controller = state.controller.lock().unwrap();
-    require_sync_file_writable(&state, &controller, &page_id)?;
-    controller.write_page_content(page_id, text, expected_revision)
+    controller.write_page_content(
+        page_id,
+        text,
+        expected_revision,
+        sync::LocalWriteKind::EditorSave,
+    )
 }
 
 #[tauri::command]
@@ -2756,7 +2762,6 @@ fn save_ai_chat_note(
     text: String,
 ) -> CommandResult<()> {
     let controller = state.controller.lock().unwrap();
-    require_sync_file_writable(&state, &controller, &page_id)?;
     controller.save_ai_chat_note(page_id, text)
 }
 
@@ -2858,9 +2863,8 @@ fn write_block_markdown(
     state: State<'_, AppState>,
     handle: BlockHandleDto,
     replacement_markdown: String,
-) -> CommandResult<BlockSnapshotDto> {
+) -> CommandResult<BlockHandleDto> {
     let controller = state.controller.lock().unwrap();
-    require_sync_file_writable(&state, &controller, &handle.source_page_id)?;
     controller.write_block_markdown(handle, replacement_markdown)
 }
 
@@ -3075,7 +3079,6 @@ pub fn run() {
             sync_status,
             set_workspace_sync_enabled,
             sync_now,
-            acknowledge_sync_file,
             register_sync_editor,
             unregister_sync_editor,
             ai_settings::get_ai_chat_api_key,
@@ -3101,6 +3104,7 @@ pub fn run() {
             page_summary,
             page_detail,
             page_content,
+            markdown_block_spans,
             search_pages,
             write_page_content,
             create_page,
@@ -4787,10 +4791,18 @@ mod tests {
                 "stream:diary/2026_05_14".to_owned(),
                 "- first line\n".to_owned(),
                 None,
+                sync::LocalWriteKind::EditorSave,
             )
             .unwrap();
 
         assert_eq!(written.text, "- first line\n");
+        let stale_first_save = controller.write_page_content(
+            "stream:diary/2026_05_14".to_owned(),
+            "stale draft".to_owned(),
+            None,
+            sync::LocalWriteKind::EditorSave,
+        );
+        assert!(matches!(stale_first_save, Err(error) if error.code == "structural_conflict"));
         assert_eq!(
             fs::read_to_string(root.join("diary").join("2026_05_14.md")).unwrap(),
             "- first line\n"

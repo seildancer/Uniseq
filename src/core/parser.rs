@@ -6,7 +6,28 @@ const TAB_WIDTH: usize = 4;
 // Reference suppression intentionally only treats fenced sections as code
 // blocks. Indentation-only Markdown code blocks remain part of normal block
 // content and still participate in page-ref extraction.
-const FENCE_MARKER: &str = "```";
+#[derive(Clone, Copy)]
+struct Fence {
+    marker: u8,
+    width: usize,
+}
+
+impl Fence {
+    fn opening(line: &str) -> Option<Self> {
+        let marker = *line.as_bytes().first()?;
+        if !matches!(marker, b'`' | b'~') {
+            return None;
+        }
+        let width = line.bytes().take_while(|byte| *byte == marker).count();
+        (width >= 3 && (marker != b'`' || !line[width..].contains('`')))
+            .then_some(Self { marker, width })
+    }
+
+    fn closes(self, line: &str) -> bool {
+        let width = line.bytes().take_while(|byte| *byte == self.marker).count();
+        width >= self.width && line[width..].trim_end_matches([' ', '\t']).is_empty()
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct LineInfo {
@@ -15,7 +36,6 @@ struct LineInfo {
     indent_width: usize,
     is_outliner: bool,
     content_start: usize,
-    is_fence_line: bool,
     is_blank: bool,
 }
 
@@ -31,27 +51,64 @@ struct OpenBlock {
 }
 
 pub fn parse_blocks(text: &str) -> Result<Vec<Block>, CoreError> {
+    let (mut blocks, _) = parse_block_layout(text)?;
+    populate_outgoing_refs(&mut blocks, text)?;
+    Ok(blocks)
+}
+
+pub fn editor_block_spans(text: &str) -> Result<Vec<SourceSpan>, CoreError> {
+    let (blocks, draft) = parse_block_layout(text)?;
+    let mut spans: Vec<_> = blocks
+        .iter()
+        .flat_map(Block::walk)
+        .map(|block| block.block_span)
+        .collect();
+    if let Some(draft) = draft {
+        spans.push(draft);
+    } else if blocks
+        .last()
+        .is_some_and(|block| block.kind == BlockKind::Plaintext)
+        && let Some(last) = spans.last_mut()
+    {
+        // A trailing empty paragraph remains in the current record until its
+        // blank-line separator is complete.
+        *last = SourceSpan::new(last.start(), text.len())?;
+    }
+    Ok(spans)
+}
+
+fn parse_block_layout(text: &str) -> Result<(Vec<Block>, Option<SourceSpan>), CoreError> {
     let mut roots = Vec::new();
     let mut stack: Vec<OpenBlock> = Vec::new();
-    let mut in_fence = false;
+    let mut fence: Option<Fence> = None;
+    let mut blank_lines = 0;
 
     for line in iter_lines(text) {
-        let line = analyze_line(text, line.start(), line.end(), in_fence)?;
-
-        if line.is_fence_line {
-            in_fence = !in_fence;
-        }
-
-        if in_fence {
+        let line = analyze_line(text, line.start(), line.end());
+        if let Some(open) = fence {
+            stack
+                .last_mut()
+                .expect("a fence has an owning block")
+                .content_end = line.end;
+            if open.closes(text[line.start..line.end].trim_matches([' ', '\t', '\r', '\n'])) {
+                fence = None;
+            }
             continue;
         }
 
         if line.is_blank {
-            if let Some(top) = stack.last_mut() {
-                top.content_end = line.end;
+            if text[line.start..line.end].ends_with(['\r', '\n']) {
+                blank_lines += 1;
             }
             continue;
         }
+
+        // Two empty source lines follow the previous line ending. Leave the
+        // entire separator outside the editable spans of both records.
+        if blank_lines >= 2 {
+            close_plaintext_record(text, &mut stack, &mut roots)?;
+        }
+        blank_lines = 0;
 
         if line.is_outliner {
             close_for_outliner_marker(&mut stack, &mut roots, line.indent_width)?;
@@ -59,15 +116,29 @@ pub fn parse_blocks(text: &str) -> Result<Vec<Block>, CoreError> {
         } else if !continue_existing_block(&mut stack, &mut roots, line.indent_width, line.end)? {
             stack.push(start_plaintext_block(line));
         }
+        fence = Fence::opening(
+            text[line.content_start..line.end].trim_matches([' ', '\t', '\r', '\n']),
+        );
     }
 
+    let draft = if blank_lines >= 2
+        && stack
+            .last()
+            .is_some_and(|block| block.kind == BlockKind::Plaintext)
+    {
+        close_plaintext_record(text, &mut stack, &mut roots)?;
+        let start = text
+            .rfind(['\r', '\n'])
+            .map_or(text.len(), |offset| offset + 1);
+        Some(SourceSpan::new(start, text.len())?)
+    } else {
+        None
+    };
     while !stack.is_empty() {
         close_top_block(&mut stack, &mut roots)?;
     }
 
-    populate_outgoing_refs(&mut roots, text)?;
-
-    Ok(roots)
+    Ok((roots, draft))
 }
 
 fn iter_lines(text: &str) -> impl Iterator<Item = SourceSpan> + '_ {
@@ -78,23 +149,22 @@ fn iter_lines(text: &str) -> impl Iterator<Item = SourceSpan> + '_ {
         }
 
         let tail = &text[start..];
-        let end = tail
-            .find('\n')
-            .map(|offset| start + offset + 1)
-            .unwrap_or(text.len());
+        let end = tail.find(['\r', '\n']).map_or(text.len(), |offset| {
+            let ending = if tail[offset..].starts_with("\r\n") {
+                2
+            } else {
+                1
+            };
+            start + offset + ending
+        });
         let line = SourceSpan::unchecked(start, end);
         start = end;
         Some(line)
     })
 }
 
-fn analyze_line(
-    text: &str,
-    start: usize,
-    end: usize,
-    in_fence: bool,
-) -> Result<LineInfo, CoreError> {
-    let raw = &text[start..end];
+fn analyze_line(text: &str, start: usize, end: usize) -> LineInfo {
+    let raw = text[start..end].trim_end_matches(['\r', '\n']);
 
     let mut indent_bytes = 0;
     let mut indent_width = 0;
@@ -114,12 +184,11 @@ fn analyze_line(
 
     let trimmed = &raw[indent_bytes..];
     let is_blank = trimmed.is_empty();
-    let is_fence_line = trimmed.starts_with(FENCE_MARKER);
 
     let mut is_outliner = false;
     let mut content_start = start;
 
-    if !in_fence && outliner_marker(trimmed) {
+    if outliner_marker(trimmed) {
         is_outliner = true;
         let after_marker = start + indent_bytes + 1;
         let after_space = raw[after_marker - start..]
@@ -131,19 +200,23 @@ fn analyze_line(
         content_start = after_space;
     }
 
-    Ok(LineInfo {
+    LineInfo {
         start,
         end,
         indent_width,
         is_outliner,
         content_start,
-        is_fence_line,
         is_blank,
-    })
+    }
 }
 
 fn outliner_marker(trimmed: &str) -> bool {
-    trimmed.starts_with('-') && marker_is_terminated(trimmed, 1)
+    trimmed.starts_with('-')
+        && marker_is_terminated(trimmed, 1)
+        && !(trimmed.bytes().filter(|byte| *byte == b'-').count() >= 3
+            && trimmed
+                .bytes()
+                .all(|byte| matches!(byte, b'-' | b' ' | b'\t')))
 }
 
 fn marker_is_terminated(text: &str, marker_len: usize) -> bool {
@@ -158,10 +231,9 @@ fn close_for_outliner_marker(
     roots: &mut Vec<Block>,
     line_indent: usize,
 ) -> Result<(), CoreError> {
-    while stack
-        .last()
-        .is_some_and(|block| line_indent <= block.indent_width)
-    {
+    while stack.last().is_some_and(|block| {
+        block.kind == BlockKind::Plaintext || line_indent <= block.indent_width
+    }) {
         close_top_block(stack, roots)?;
     }
 
@@ -175,7 +247,9 @@ fn continue_existing_block(
     line_end: usize,
 ) -> Result<bool, CoreError> {
     while let Some(top) = stack.last() {
-        if top.children.is_empty() && line_indent >= top.content_column {
+        if top.kind == BlockKind::Plaintext
+            || (top.children.is_empty() && line_indent >= top.content_column)
+        {
             if let Some(top) = stack.last_mut() {
                 top.content_end = line_end;
             }
@@ -203,13 +277,29 @@ fn start_outliner_block(line: LineInfo) -> OpenBlock {
 fn start_plaintext_block(line: LineInfo) -> OpenBlock {
     OpenBlock {
         kind: BlockKind::Plaintext,
-        indent_width: line.indent_width,
-        content_column: line.indent_width,
+        indent_width: 0,
+        content_column: 0,
         block_start: line.start,
         content_start: line.start,
         content_end: line.end,
         children: Vec::new(),
     }
+}
+
+fn close_plaintext_record(
+    text: &str,
+    stack: &mut Vec<OpenBlock>,
+    roots: &mut Vec<Block>,
+) -> Result<(), CoreError> {
+    if let Some(block) = stack
+        .last_mut()
+        .filter(|block| block.kind == BlockKind::Plaintext)
+    {
+        let content = &text[block.content_start..block.content_end];
+        block.content_end = block.content_start + content.trim_end_matches(['\r', '\n']).len();
+        close_top_block(stack, roots)?;
+    }
+    Ok(())
 }
 
 fn close_top_block(stack: &mut Vec<OpenBlock>, roots: &mut Vec<Block>) -> Result<(), CoreError> {
@@ -252,24 +342,24 @@ fn extract_page_refs(
 ) -> Result<Vec<PageRefOccurrence>, CoreError> {
     let content = content_span.slice(text)?;
     let mut refs = Vec::new();
-    let mut in_fence = false;
+    let mut fence: Option<Fence> = None;
 
     for line_span in iter_lines(content) {
         let line = line_span.slice(content)?;
-        let line_without_newline = line.strip_suffix('\n').unwrap_or(line);
+        let line_without_newline = line.trim_end_matches(['\r', '\n']);
         let trimmed = line_without_newline.trim_start_matches([' ', '\t']);
-        let is_fence_line = trimmed.starts_with(FENCE_MARKER);
-
-        if !in_fence && !is_fence_line {
+        if let Some(open) = fence {
+            if open.closes(trimmed) {
+                fence = None;
+            }
+        } else if let Some(open) = Fence::opening(trimmed) {
+            fence = Some(open);
+        } else {
             extract_inline_page_refs(
                 line_without_newline,
                 content_span.start() + line_span.start(),
                 &mut refs,
             )?;
-        }
-
-        if is_fence_line {
-            in_fence = !in_fence;
         }
     }
 
@@ -685,37 +775,64 @@ mod tests {
     }
 
     #[test]
-    fn multiple_blank_lines_stay_single_plaintext_block() {
+    fn multiple_blank_lines_split_plaintext_without_owning_the_separator() {
         let text = "hello\n\n\n\nworld\n";
         let blocks = parse_blocks(text).unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].kind, BlockKind::Plaintext);
-        assert_eq!(
-            blocks[0].content_span.slice(text).unwrap(),
-            "hello\n\n\n\nworld\n"
-        );
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].block_span.slice(text).unwrap(), "hello");
+        assert_eq!(blocks[1].block_span.slice(text).unwrap(), "world\n");
     }
 
     #[test]
-    fn blank_line_between_outliners_preserves_separator_plaintext() {
+    fn blank_line_between_outliners_is_not_an_empty_block() {
         let text = "- one\n\n- two\n";
         let blocks = parse_blocks(text).unwrap();
-        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].kind, BlockKind::Outliner);
-        assert_eq!(blocks[1].kind, BlockKind::Plaintext);
-        assert_eq!(blocks[1].content_span.slice(text).unwrap(), "\n");
-        assert_eq!(blocks[2].kind, BlockKind::Outliner);
+        assert_eq!(blocks[1].kind, BlockKind::Outliner);
     }
 
     #[test]
-    fn blank_lines_within_plaintext_are_preserved() {
-        let text = "line one\n\n\nline two\n\nline three\n";
+    fn plaintext_ignores_indentation_and_counts_crlf_as_one_line_ending() {
+        let text = "  첫 줄\r\n다음 줄 #A\r\n\r\n\r\n둘째 기록 #B\r\n\r\n다음 문단";
         let blocks = parse_blocks(text).unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].kind, BlockKind::Plaintext);
+        assert_eq!(blocks.len(), 2);
         assert_eq!(
-            blocks[0].content_span.slice(text).unwrap(),
-            "line one\n\n\nline two\n\nline three\n"
+            blocks[0].block_span.slice(text).unwrap(),
+            "  첫 줄\r\n다음 줄 #A"
         );
+        assert_eq!(ref_targets(&blocks[0]), ["A"]);
+        assert_eq!(ref_targets(&blocks[1]), ["B"]);
+    }
+
+    #[test]
+    fn record_boundaries_ignore_fenced_code_and_keep_thematic_breaks_as_text() {
+        let text = "~~~~\n\n\n- literal #Code\n~~~\n~~~~\n\n- - -\n\n[[A]]\n\n\n[[B]]";
+        let blocks = parse_blocks(text).unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert!(
+            blocks
+                .iter()
+                .all(|block| block.kind == BlockKind::Plaintext)
+        );
+        assert_eq!(ref_targets(&blocks[0]), ["A"]);
+        assert_eq!(ref_targets(&blocks[1]), ["B"]);
+    }
+
+    #[test]
+    fn editor_has_a_draft_record_after_three_line_endings_before_it_has_text() {
+        for text in ["한 줄\n\n\n", "한 줄\r\n\r\n\r\n"] {
+            let spans = editor_block_spans(text).unwrap();
+            assert_eq!(spans.len(), 2);
+            assert_eq!(spans[0].slice(text).unwrap(), "한 줄");
+            assert_eq!(spans[1], SourceSpan::new(text.len(), text.len()).unwrap());
+            assert_eq!(parse_blocks(text).unwrap().len(), 1);
+        }
+        assert_eq!(
+            editor_block_spans("A\n\n").unwrap(),
+            [SourceSpan::new(0, 3).unwrap()]
+        );
+        assert_eq!(editor_block_spans("A\n\n ").unwrap().len(), 1);
+        assert_eq!(editor_block_spans("```text\nA\n\n\n").unwrap().len(), 1);
     }
 }

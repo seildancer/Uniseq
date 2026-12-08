@@ -20,7 +20,7 @@ pub use page_id::{
     PageId, PageLocation, PageName, ResolvedWorkspacePath, resolve_workspace_path,
     supported_workspace_markdown_path,
 };
-pub use parser::parse_blocks;
+pub use parser::{editor_block_spans, parse_blocks};
 pub use read::{
     BlockHandle, BlockSnapshot, FlatBlockSnapshot, IncomingPageRefSnapshot, LinkedRefEntry,
     OutgoingPageRefSnapshot, PageContentSnapshot, PageDetail, PageSummary, RefHighlightSnapshot,
