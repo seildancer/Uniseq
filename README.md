@@ -14,12 +14,24 @@
 
 ## Screenshots
 
-<p><strong>Streams</strong></p>
-<p align="center"><img src="promo/streams.png" alt="Streams view" width="100%"></p>
-<p><strong>Pages</strong></p>
-<p align="center"><img src="promo/pages.png" alt="Pages view" width="100%"></p>
-<p><strong>Sync & AI Chat</strong></p>
-<p align="center"><img src="promo/sync.png" alt="Sync setup and status" width="50%"><img src="promo/aichat.png" alt="AI chat panel" width="50%"></p>
+### Streams
+
+Use a journal for quick notes about your work, ideas, or hobbies, and a diary for personal reflections. In this work journal, `#Handoffs` marks what helped when sharing work across teams.
+
+![Work journal with tagged handoff notes and a nested bullet beside blurred diary entries](promo/streams.png)
+
+### Pages and linked references
+
+Open the Handoffs page to see tagged snippets from different days under Linked references. The release-notes bullet brings along its nested detail about what made the handoff clearer.
+
+![Handoffs page with three linked journal snippets, including a bullet with its child](promo/pages.png)
+
+### Supporting features
+
+| Workspace search | Sync setup | AI Chat setup |
+| --- | --- | --- |
+| [![Workspace search results for release notes across pages and journals](promo/search.png)](promo/search.png) | [![Remote workspace setup with Uniseq Sync and Custom URL options](promo/sync.png)](promo/sync.png) | [![OpenAI connection panel beside the Handoffs page and its linked references](promo/aichat.png)](promo/aichat.png) |
+| Find a journal entry or page by a phrase you remember. | Connect through Uniseq Sync or a custom URL. | Connect OpenAI and open AI Chat beside a note. |
 
 ## What Uniseq Is
 
