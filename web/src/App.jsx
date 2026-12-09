@@ -4292,7 +4292,7 @@ export default function App() {
                   disabled={busyAction === "find-empty" || busyAction === "remove-empty"}
                   onClick={() => void openRemoveEmptyModal()}
                 >
-                  {busyAction === "find-empty" ? "Checking..." : "Review empty files"}
+                  {busyAction === "find-empty" ? "Checking..." : "Remove empty files"}
                 </button>
                 <div className="topbar-menu-divider" />
                 <div className="settings-group-label">Preferences</div>
