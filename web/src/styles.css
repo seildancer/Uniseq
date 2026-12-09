@@ -3221,6 +3221,16 @@ code {
   background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 
+.markdown-editor .markdown-block-active:not(.markdown-block-active + .markdown-block-active) {
+  border-top-left-radius: 6px;
+  border-top-right-radius: 6px;
+}
+
+.markdown-editor .markdown-block-active:not(:has(+ .markdown-block-active)) {
+  border-bottom-left-radius: 6px;
+  border-bottom-right-radius: 6px;
+}
+
 [data-theme="dark"] .markdown-editor .cm-focused:not([data-editor-idle]) .markdown-block-active {
   background: var(--ai-chat-surface);
 }
