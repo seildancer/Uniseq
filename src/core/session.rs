@@ -10,8 +10,8 @@ use notify::{Config as NotifyConfig, Event, EventKind, RecursiveMode, Watcher};
 
 use super::{
     BlockHandle, BlockSnapshot, CoreError, IncomingPageRefSnapshot, LinkedRefEntry,
-    OutgoingPageRefSnapshot, PageContentSnapshot, PageDetail, PageId, PageSummary, SearchResult,
-    SourceSpan, WorkspaceCache, WorkspaceReadApi,
+    OutgoingPageRefSnapshot, PageContentSnapshot, PageDetail, PageId, PageSummary, SearchOptions,
+    SearchResponse, SearchResult, SourceSpan, WorkspaceCache, WorkspaceReadApi,
 };
 use crate::core::files::{
     collect_supported_workspace_markdown_paths, load_workspace_cache,
@@ -62,6 +62,19 @@ pub enum WatcherFallbackReason {
 pub struct WorkspaceSession {
     state: Arc<RwLock<WorkspaceSessionState>>,
     watcher: Option<WatcherHandle>,
+}
+
+pub struct WorkspaceSearch {
+    state: Arc<RwLock<WorkspaceSessionState>>,
+}
+
+impl WorkspaceSearch {
+    pub fn search_pages(&self, query: &str, options: SearchOptions) -> SearchResponse {
+        self.state
+            .read()
+            .unwrap()
+            .with_read_api(|read_api| read_api.search_pages_with_options(query, options))
+    }
 }
 
 struct WatcherHandle {
@@ -225,6 +238,12 @@ impl WorkspaceSession {
             .read()
             .unwrap()
             .with_read_api(|read_api| read_api.search_pages(query, limit))
+    }
+
+    pub fn search_reader(&self) -> WorkspaceSearch {
+        WorkspaceSearch {
+            state: Arc::clone(&self.state),
+        }
     }
 
     pub fn write_and_reparse(

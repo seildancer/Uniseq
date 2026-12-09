@@ -6,8 +6,15 @@ import {
   buildDateRange,
   buildRecentStreamDateWindow,
   compareDateNames,
+  formatDateLabel,
   maxDateName,
 } from "./streamDates.js";
+
+test("formatDateLabel keeps a stream filename when its month or day cannot be displayed", () => {
+  assert.equal(formatDateLabel("2026_12_09"), "December 9, 2026");
+  assert.equal(formatDateLabel("2026_99_09"), "2026_99_09");
+  assert.equal(formatDateLabel("2026_12_00"), "2026_12_00");
+});
 
 test("addDaysToDateName walks across month and year boundaries", () => {
   assert.equal(addDaysToDateName("2026_01_01", -1), "2025_12_31");

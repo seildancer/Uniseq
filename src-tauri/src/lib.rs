@@ -13,9 +13,10 @@ use uniseq_backend::{
     BlockHandle, BlockSnapshot, CoreError, FileFingerprint, FlatBlockSnapshot,
     IncomingPageRefSnapshot, LinkedRefEntry, OutgoingPageRefSnapshot, PageContentSnapshot,
     PageCreate, PageDeleteSubtree, PageId, PageLocation, PageMerge, PageMove, PageName, PageRename,
-    PageSummary, RefHighlightSnapshot, SearchMatchField, SearchResult, SourceSpan,
-    StreamPageCreate, StreamPageDelete, WatcherFallbackReason, WatcherMode, WorkspaceEvent,
-    WorkspaceSession, create_workspace_root, editor_block_spans, prepare_workspace_root,
+    PageSummary, RefHighlightSnapshot, SearchMatchField, SearchOptions, SearchResponse, SearchResult,
+    SearchScope, SourceSpan, StreamPageCreate, StreamPageDelete, WatcherFallbackReason,
+    WatcherMode, WorkspaceEvent, WorkspaceSession, create_workspace_root, editor_block_spans,
+    prepare_workspace_root,
 };
 
 mod ai;
@@ -192,6 +193,21 @@ struct SearchResultDto {
     location: PageLocationDto,
     matched_field: String,
     snippet: Option<String>,
+    snippet_match: Option<[usize; 2]>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchResponseDto {
+    results: Vec<SearchResultDto>,
+    total: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchScopeDto {
+    All,
+    Pages,
+    Streams,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -671,20 +687,6 @@ impl WorkspaceController {
             .page_content(&page_id)
             .map(PageContentDto::from)
             .map_err(ErrorDto::from)
-    }
-
-    fn search_pages(
-        &self,
-        page_query: String,
-        limit: Option<usize>,
-    ) -> CommandResult<Vec<SearchResultDto>> {
-        let limit = limit.unwrap_or(50);
-        Ok(self
-            .session()?
-            .search_pages(&page_query, limit)
-            .into_iter()
-            .map(SearchResultDto::from)
-            .collect())
     }
 
     fn write_page_content(
@@ -1502,6 +1504,16 @@ impl From<LinkedRefEntry> for LinkedRefEntryDto {
 
 impl From<SearchResult> for SearchResultDto {
     fn from(value: SearchResult) -> Self {
+        let snippet_match = value
+            .snippet
+            .as_deref()
+            .zip(value.snippet_match)
+            .map(|(text, span)| {
+                // JavaScript slices strings using UTF-16 code units.
+                let start = text[..span.start()].encode_utf16().count();
+                let length = text[span.start()..span.end()].encode_utf16().count();
+                [start, start + length]
+            });
         Self {
             page_id: page_id_to_string(&value.page_id),
             title: value.title,
@@ -1512,6 +1524,16 @@ impl From<SearchResult> for SearchResultDto {
                 SearchMatchField::Content => "content".to_owned(),
             },
             snippet: value.snippet,
+            snippet_match,
+        }
+    }
+}
+
+impl From<SearchResponse> for SearchResponseDto {
+    fn from(value: SearchResponse) -> Self {
+        Self {
+            results: value.results.into_iter().map(SearchResultDto::from).collect(),
+            total: value.total,
         }
     }
 }
@@ -2651,16 +2673,30 @@ async fn markdown_block_spans(text: String) -> CommandResult<Vec<SourceSpanDto>>
 }
 
 #[tauri::command]
-fn search_pages(
+async fn search_pages(
     state: State<'_, AppState>,
     page_query: String,
     limit: Option<usize>,
-) -> CommandResult<Vec<SearchResultDto>> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .search_pages(page_query, limit)
+    scope: Option<SearchScopeDto>,
+    include_diary_content: Option<bool>,
+) -> CommandResult<SearchResponseDto> {
+    let reader = state.controller.lock().unwrap().session()?.search_reader();
+    let options = SearchOptions {
+        scope: match scope.unwrap_or(SearchScopeDto::All) {
+            SearchScopeDto::All => SearchScope::All,
+            SearchScopeDto::Pages => SearchScope::Pages,
+            SearchScopeDto::Streams => SearchScope::Streams,
+        },
+        limit: limit.unwrap_or(50).min(100),
+        include_diary_content: include_diary_content.unwrap_or(false),
+    };
+    tauri::async_runtime::spawn_blocking(move || reader.search_pages(&page_query, options).into())
+        .await
+        .map_err(|error| ErrorDto {
+            code: "search_failed",
+            message: format!("Could not search the workspace: {error}"),
+            path: None,
+        })
 }
 
 #[tauri::command]
@@ -4556,22 +4592,31 @@ mod tests {
         let root = unique_temp_dir("uniseq-app-search");
         fs::create_dir_all(root.join("pages")).unwrap();
         write_workspace_file(&root, "pages/Alpha.md", "misc");
-        write_workspace_file(&root, "pages/Beta.md", "alpha in content");
+        write_workspace_file(&root, "pages/Beta.md", "🦀 İ: alpha in content");
 
         let mut controller = WorkspaceController::default();
         controller
             .open_workspace(root.to_string_lossy().to_string())
             .unwrap();
 
-        let results = controller
-            .search_pages("alpha".to_owned(), Some(10))
-            .unwrap();
+        let reader = controller.session().unwrap().search_reader();
+        let response = SearchResponseDto::from(reader.search_pages(
+            "alpha",
+            SearchOptions {
+                scope: SearchScope::All,
+                limit: 10,
+                include_diary_content: false,
+            },
+        ));
+        let results = response.results;
 
+        assert_eq!(response.total, 2);
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].page_id, "pages:Alpha");
         assert_eq!(results[0].matched_field, "title");
         assert_eq!(results[1].page_id, "pages:Beta");
         assert_eq!(results[1].matched_field, "content");
+        assert_eq!(results[1].snippet_match, Some([6, 11]));
         assert!(
             results[1]
                 .snippet
