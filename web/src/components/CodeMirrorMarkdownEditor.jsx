@@ -4,6 +4,7 @@ import { history } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { Compartment, EditorSelection, EditorState } from "@codemirror/state";
 import { drawSelection, EditorView, keymap } from "@codemirror/view";
+import { hyperLinkExtension, hyperLinkStyle } from "@uiw/codemirror-extensions-hyper-link";
 import {
   collapseOnSelectionFacet, editorTheme, linkPlugin, livePreviewPlugin, markdownStylePlugin,
   mouseSelectingField, setMouseSelecting, tableField,
@@ -55,6 +56,13 @@ export default function CodeMirrorMarkdownEditor({
       return invoke("create_page", { pageId }).then(() => navigate?.(pageId)).catch(console.error);
     }
 
+    function openExternalLink(event, href) {
+      if (!href || !/^https?:\/\//.test(href)) return false;
+      event.preventDefault();
+      invoke("open_url", { url: href }).catch(console.error);
+      return true;
+    }
+
     const view = new EditorView({
       parent: parentRef.current,
       state: EditorState.create({
@@ -77,6 +85,16 @@ export default function CodeMirrorMarkdownEditor({
           collapseOnSelectionFacet.of(true), mouseSelectingField,
           livePreviewPlugin, markdownStylePlugin, editorTheme, tableField,
           linkPlugin({ onWikiLinkClick: openPage }),
+          hyperLinkStyle,
+          hyperLinkExtension({
+            anchor(anchor) {
+              anchor.rel = "noopener noreferrer";
+              anchor.setAttribute("aria-label", "Open link");
+              anchor.title = anchor.href;
+              anchor.addEventListener("click", (event) => openExternalLink(event, anchor.href));
+              return anchor;
+            },
+          }),
           markdownExtras(workspaceRoot, openPage), markdownBlockHighlight,
           EditorView.domEventHandlers({
             beforeinput(_event, view) {
@@ -106,10 +124,7 @@ export default function CodeMirrorMarkdownEditor({
             },
             click(event) {
               const href = event.target.closest?.("a.cm-link-widget:not(.cm-wikilink-widget)")?.href;
-              if (!href || !/^https?:\/\//.test(href)) return false;
-              event.preventDefault();
-              invoke("open_url", { url: href }).catch(console.error);
-              return true;
+              return openExternalLink(event, href);
             },
           }),
           EditorView.updateListener.of((update) => {
