@@ -14,6 +14,7 @@ import {
 import LinkedReferences from "./components/LinkedReferences.jsx";
 import StreamWorkspace from "./components/StreamWorkspace.jsx";
 import SyncConflictComparison from "./components/SyncConflictComparison.jsx";
+import WorkspaceSearch, { SearchIcon } from "./components/WorkspaceSearch.jsx";
 import { areArraysEqual } from "./utils/arrays.js";
 import pageLeafName from "./utils/pageLeafName.js";
 import { todayDateName } from "./utils/streamDates.js";
@@ -260,10 +261,6 @@ function PageTreeMenu({
       )}
     </div>
   );
-}
-
-function searchResultLabel(result) {
-  return result?.title || pageLeafName(result?.page_id) || result?.page_id || "";
 }
 
 function parentOrderKey(parentPageId) {
@@ -588,19 +585,6 @@ function clearRemoteLoginState(current) {
     loadedRootUrl: "",
     loginPassword: "",
   };
-}
-
-function describeSearchMatch(matchedField) {
-  switch (matchedField) {
-    case "title":
-      return "Title";
-    case "page_id":
-      return "Page";
-    case "content":
-      return "Content";
-    default:
-      return "";
-  }
 }
 
 function PageTree({
@@ -956,9 +940,6 @@ export default function App() {
   const [expandedPageIds, setExpandedPageIds] = useState({});
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState([]);
-  const [searchLoading, setSearchLoading] = useState(false);
   const [pageMenuOpenId, setPageMenuOpenId] = useState(null);
   const [modal, setModal] = useState(null);
   const [resettingDiaryPin, setResettingDiaryPin] = useState(false);
@@ -1768,12 +1749,7 @@ export default function App() {
   }
 
   function openSearchResult(result) {
-    const nextSelection = selectionForPageId(result.page_id, result.location);
-    if (nextSelection?.kind === "stream_single") {
-      handleSelectStreamSingle(nextSelection.streamName, nextSelection.dateName);
-    } else if (nextSelection?.kind === "page") {
-      handleSelectPage(nextSelection.pageId);
-    }
+    handleNavigateToPageId(result.page_id);
     closeModal();
   }
 
@@ -2294,9 +2270,7 @@ export default function App() {
     setActionError(null);
     setExpandedPageIds({});
     setDragState(null);
-    setSearchQuery("");
-    setSearchResults([]);
-    setSearchLoading(false);
+    setModal(null);
     setMode("onboarding");
   }
 
@@ -2458,9 +2432,6 @@ export default function App() {
     setModal(null);
     setRenameValue("");
     setMoveTarget("");
-    setSearchQuery("");
-    setSearchResults([]);
-    setSearchLoading(false);
     setSyncConflictDetail(null);
   }
 
@@ -4120,44 +4091,24 @@ export default function App() {
     resetEditorRenameValue(loadedPage);
   }, [loadedPageId, loadedPage?.title]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const searchRequestSeqRef = useRef(0);
-
   useEffect(() => {
-    if (mode !== "workspace" || !workspace || modal?.type !== "search") {
-      return undefined;
+    if (mode !== "workspace" || !workspace || (modal && modal.type !== "search")) return;
+
+    function handleSearchShortcut(event) {
+      if (
+        !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey
+        || event.isComposing || event.key.toLowerCase() !== "k"
+      ) return;
+      event.preventDefault();
+      if (!modal && !event.repeat) {
+        setMenuOpen(false);
+        setModal({ type: "search" });
+      }
     }
 
-    const trimmedQuery = searchQuery.trim();
-    if (!trimmedQuery) {
-      setSearchResults([]);
-      setSearchLoading(false);
-      return undefined;
-    }
-
-    const requestSeq = ++searchRequestSeqRef.current;
-    setSearchLoading(true);
-    const timeoutId = window.setTimeout(() => {
-      invoke("search_pages", {
-        pageQuery: trimmedQuery,
-        limit: 50,
-      })
-        .then((results) => {
-          if (requestSeq === searchRequestSeqRef.current) {
-            setSearchResults(Array.isArray(results) ? results : []);
-            setSearchLoading(false);
-          }
-        })
-        .catch((error) => {
-          if (requestSeq === searchRequestSeqRef.current) {
-            setSearchResults([]);
-            setSearchLoading(false);
-            setActionError(normalizeError(error));
-          }
-        });
-    }, 140);
-
-    return () => window.clearTimeout(timeoutId);
-  }, [mode, workspace, modal, searchQuery]);
+    window.addEventListener("keydown", handleSearchShortcut, true);
+    return () => window.removeEventListener("keydown", handleSearchShortcut, true);
+  }, [mode, workspace, modal]);
 
   const visibleError =
     startupError?.cause ?? actionError ?? (startupError ? normalizeError(startupError) : null);
@@ -4207,6 +4158,28 @@ export default function App() {
   }
 
   if (mode === "workspace" && workspace) {
+    function renderSearchControl() {
+      const appleKeyboard = /Mac|iPhone|iPad/.test(navigator.userAgent);
+      const shortcut = appleKeyboard ? "⌘K" : "Ctrl+K";
+      return (
+        <button
+          className="window-control-button workspace-sidebar-control-button"
+          type="button"
+          aria-label="Search"
+          aria-haspopup="dialog"
+          aria-keyshortcuts={appleKeyboard ? "Meta+K" : "Control+K"}
+          title={showDesktopWindowControls ? `Search (${shortcut})` : "Search"}
+          data-no-window-drag="true"
+          onClick={() => {
+            setMenuOpen(false);
+            setModal({ type: "search" });
+          }}
+        >
+          <SearchIcon className="workspace-sidebar-icon" />
+        </button>
+      );
+    }
+
     function renderSidebarToggleControl({ className = "", disabled = false } = {}) {
       return (
         <button
@@ -4331,32 +4304,7 @@ export default function App() {
               </div>
             )}
           </div>
-          <div className="topbar-menu" data-no-window-drag="true">
-            <button
-              className="window-control-button workspace-sidebar-control-button"
-              type="button"
-              aria-label="Search"
-              title="Search"
-              onClick={() => {
-                setMenuOpen(false);
-                setModal({ type: "search" });
-              }}
-            >
-              <svg
-                className="workspace-sidebar-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="11" cy="11" r="6" />
-                <path d="m20 20-4.2-4.2" />
-              </svg>
-            </button>
-          </div>
+          {!sidebarCollapsed && renderSearchControl()}
         </div>
       </div>
     );
@@ -4371,6 +4319,7 @@ export default function App() {
                 disabled: !sidebarCollapsed,
               })
             ) : null}
+            {sidebarCollapsed && renderSearchControl()}
             <EditorBreadcrumb items={breadcrumbItems} />
             <div className="editor-panel-drag-region" />
           </div>
@@ -4744,10 +4693,20 @@ export default function App() {
 
           </div>
 
-            {modal && (
+            {modal?.type === "search" && (
+              <WorkspaceSearch
+                key={workspace.root_path}
+                diaryLocked={diaryPrivacy.diaryBlurEnabled}
+                workspacePages={pages}
+                onClose={closeModal}
+                onOpen={openSearchResult}
+              />
+            )}
+
+            {modal && modal.type !== "search" && (
               <div className="modal-overlay" onClick={closeModal}>
                 <div
-                  className={`modal${modal.type === "search" ? " modal--search" : ""}${modal.type === "sync-setup" || modal.type === "sync-conflicts" ? " modal--sync" : ""}${modal.type === "remove_empty" ? " modal--remove-empty" : ""}`}
+                  className={`modal${modal.type === "sync-setup" || modal.type === "sync-conflicts" ? " modal--sync" : ""}${modal.type === "remove_empty" ? " modal--remove-empty" : ""}`}
                   onClick={(e) => e.stopPropagation()}
                   role={modal.type === "reset_diary_pin" ? "dialog" : undefined}
                   aria-modal={modal.type === "reset_diary_pin" ? true : undefined}
@@ -5236,73 +5195,6 @@ export default function App() {
                   </>
                 )}
 
-                {modal.type === "search" && (
-                  <>
-                    <h3>Search</h3>
-                    <div className="field">
-                      <input
-                        className="topbar-search-input"
-                        type="search"
-                        value={searchQuery}
-                        placeholder="Search pages and content"
-                        autoFocus
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && searchResults.length > 0) {
-                            e.preventDefault();
-                            openSearchResult(searchResults[0]);
-                          }
-                          if (e.key === "Escape") {
-                            closeModal();
-                          }
-                        }}
-                      />
-                    </div>
-                    <div className="modal-list topbar-search-results">
-                      {!searchQuery.trim() ? (
-                        <p className="topbar-search-empty">Search titles, page ids, and note content.</p>
-                      ) : searchLoading ? (
-                        <p className="topbar-search-empty">Searching...</p>
-                      ) : searchResults.length === 0 ? (
-                        <p className="topbar-search-empty">No results.</p>
-                      ) : (
-                        searchResults.map((result) => {
-                          const streamName = readStreamName(result.location);
-                          return (
-                            <button
-                              key={`${result.page_id}:${result.matched_field}`}
-                              className="topbar-search-result"
-                              type="button"
-                              onClick={() => openSearchResult(result)}
-                            >
-                              <div className="topbar-search-result-head">
-                                <span className="topbar-search-result-title">{searchResultLabel(result)}</span>
-                                <span className="topbar-search-result-match">
-                                  {describeSearchMatch(result.matched_field)}
-                                </span>
-                              </div>
-                              <div className="topbar-search-result-meta">
-                                {streamName ? (
-                                  <span className="topbar-search-result-stream">{streamName}</span>
-                                ) : null}
-                                <span className="topbar-search-result-id">{result.page_id}</span>
-                              </div>
-                              {result.snippet && !(diaryPrivacy.diaryBlurEnabled && isDiaryStream(streamName)) ? (
-                                <div className="topbar-search-result-snippet">{result.snippet}</div>
-                              ) : null}
-                            </button>
-                          );
-                        })
-                      )}
-                    </div>
-                    <div className="modal-actions">
-                      <button className="secondary-button" type="button" onClick={closeModal}>
-                        Close
-                      </button>
-                    </div>
-                  </>
-                )}
-
                 {modal.type === "delete" && (
                   <>
                     <h3>Delete page</h3>
@@ -5339,7 +5231,7 @@ export default function App() {
                     </p>
                     <div className="modal-list">
                       {modal.pages.length === 0 ? (
-                        <p className="topbar-search-empty">No empty regular pages or stream files.</p>
+                        <p className="modal-hint">No empty regular pages or stream files.</p>
                       ) : (
                         modal.pages.map((page) => {
                           const streamName = readStreamName(page.location);

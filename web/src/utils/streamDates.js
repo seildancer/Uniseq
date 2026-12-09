@@ -15,7 +15,8 @@ export function formatDateLabel(dateName) {
   const year = dateName.slice(0, 4);
   const month = Number.parseInt(dateName.slice(5, 7), 10);
   const day = Number.parseInt(dateName.slice(8, 10), 10);
-  return `${MONTH_NAMES_FULL[month - 1]} ${day}, ${year}`;
+  const monthLabel = MONTH_NAMES_FULL[month - 1];
+  return monthLabel && day >= 1 && day <= 31 ? `${monthLabel} ${day}, ${year}` : dateName;
 }
 
 export function yearFromDateName(dateName) {

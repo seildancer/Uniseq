@@ -1,10 +1,9 @@
-use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{
-    Block, BlockKind, CoreError, FileFingerprint, Page, PageId, PageLocation, SourceSpan,
-    WorkspaceCache,
+    Block, BlockKind, CoreError, FileFingerprint, Page, PageId, PageLocation, SearchOptions,
+    SearchResponse, SearchResult, SearchScope, SourceSpan, WorkspaceCache,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,22 +38,6 @@ pub struct PageDetail {
     pub incoming_refs: Vec<IncomingPageRefSnapshot>,
     pub outgoing_refs: Vec<OutgoingPageRefSnapshot>,
     pub outgoing_ref_count: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchResult {
-    pub page_id: PageId,
-    pub title: String,
-    pub location: PageLocation,
-    pub matched_field: SearchMatchField,
-    pub snippet: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SearchMatchField {
-    Title,
-    PageId,
-    Content,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,37 +132,19 @@ impl<'a> WorkspaceReadApi<'a> {
     }
 
     pub fn search_pages(&self, query: &str, limit: usize) -> Vec<SearchResult> {
-        let normalized_query = query.trim().to_lowercase();
-        if normalized_query.is_empty() || limit == 0 {
-            return Vec::new();
-        }
+        self.search_pages_with_options(
+            query,
+            SearchOptions {
+                scope: SearchScope::All,
+                limit,
+                include_diary_content: true,
+            },
+        )
+        .results
+    }
 
-        let mut matches = self
-            .cache
-            .pages()
-            .values()
-            .filter_map(|page| search_result_for_page(page, &normalized_query))
-            .collect::<Vec<_>>();
-
-        matches.sort_by(|left, right| {
-            left.score
-                .cmp(&right.score)
-                .then_with(|| left.match_position.cmp(&right.match_position))
-                .then_with(|| left.title.as_str().cmp(right.title.as_str()))
-                .then_with(|| left.page_id.cmp(&right.page_id))
-        });
-
-        matches
-            .into_iter()
-            .take(limit)
-            .map(|entry| SearchResult {
-                page_id: entry.page_id,
-                title: entry.title,
-                location: entry.location,
-                matched_field: entry.matched_field,
-                snippet: entry.snippet,
-            })
-            .collect()
+    pub fn search_pages_with_options(&self, query: &str, options: SearchOptions) -> SearchResponse {
+        super::search::search_pages(self.cache, query, options)
     }
 
     pub fn child_pages(&self, page_id: &PageId) -> Result<Vec<PageSummary>, CoreError> {
@@ -293,17 +258,6 @@ impl<'a> WorkspaceReadApi<'a> {
     }
 }
 
-#[derive(Debug, Clone)]
-struct RankedSearchResult {
-    page_id: PageId,
-    title: String,
-    location: PageLocation,
-    matched_field: SearchMatchField,
-    snippet: Option<String>,
-    score: Reverse<u8>,
-    match_position: usize,
-}
-
 fn flat_blocks(page: &Page) -> Result<Vec<FlatBlockSnapshot>, CoreError> {
     let mut result = Vec::new();
     for block in &page.blocks {
@@ -327,90 +281,6 @@ fn collect_flat(
         collect_flat(page, child, depth + 1, result)?;
     }
     Ok(())
-}
-
-fn search_result_for_page(page: &Page, normalized_query: &str) -> Option<RankedSearchResult> {
-    let title_lower = page.title.to_lowercase();
-    if title_lower == normalized_query {
-        return Some(RankedSearchResult {
-            page_id: page.page_id.clone(),
-            title: page.title.clone(),
-            location: page.location.clone(),
-            matched_field: SearchMatchField::Title,
-            snippet: None,
-            score: Reverse(6),
-            match_position: 0,
-        });
-    }
-
-    if let Some(position) = title_lower.find(normalized_query) {
-        return Some(RankedSearchResult {
-            page_id: page.page_id.clone(),
-            title: page.title.clone(),
-            location: page.location.clone(),
-            matched_field: SearchMatchField::Title,
-            snippet: None,
-            score: Reverse(if position == 0 { 5 } else { 4 }),
-            match_position: position,
-        });
-    }
-
-    let page_id_string = page.page_id.to_string();
-    let page_id_lower = page_id_string.to_lowercase();
-    if let Some(position) = page_id_lower.find(normalized_query) {
-        return Some(RankedSearchResult {
-            page_id: page.page_id.clone(),
-            title: page.title.clone(),
-            location: page.location.clone(),
-            matched_field: SearchMatchField::PageId,
-            snippet: None,
-            score: Reverse(3),
-            match_position: position,
-        });
-    }
-
-    let text_lower = page.text.to_lowercase();
-    text_lower
-        .find(normalized_query)
-        .map(|position| RankedSearchResult {
-            page_id: page.page_id.clone(),
-            title: page.title.clone(),
-            location: page.location.clone(),
-            matched_field: SearchMatchField::Content,
-            snippet: Some(build_search_snippet(
-                &page.text,
-                position,
-                normalized_query.len(),
-            )),
-            score: Reverse(2),
-            match_position: position,
-        })
-}
-
-fn build_search_snippet(text: &str, match_start: usize, match_len: usize) -> String {
-    let chars = text.char_indices().collect::<Vec<_>>();
-    let char_count = text.chars().count();
-    let start_char = text[..match_start].chars().count().saturating_sub(30);
-    let match_end_char = text[..match_start + match_len].chars().count();
-    let end_char = (match_end_char + 30).min(char_count);
-
-    let start_byte = if start_char == 0 {
-        0
-    } else {
-        chars[start_char].0
-    };
-    let end_byte = if end_char >= char_count {
-        text.len()
-    } else {
-        chars[end_char].0
-    };
-
-    let prefix = if start_byte > 0 { "..." } else { "" };
-    let suffix = if end_byte < text.len() { "..." } else { "" };
-    format!(
-        "{prefix}{}{suffix}",
-        text[start_byte..end_byte].replace(['\r', '\n'], " ")
-    )
 }
 
 fn incoming_ref_snapshots(
@@ -539,6 +409,7 @@ fn linked_ref_highlight(
 
 #[cfg(test)]
 mod tests {
+    use crate::SearchMatchField;
     use super::*;
     use crate::{Page, parse_blocks};
 

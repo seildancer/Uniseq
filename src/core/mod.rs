@@ -6,6 +6,7 @@ mod page;
 mod page_id;
 mod parser;
 mod read;
+mod search;
 mod session;
 mod span;
 mod storage;
@@ -24,9 +25,12 @@ pub use parser::{editor_block_spans, parse_blocks};
 pub use read::{
     BlockHandle, BlockSnapshot, FlatBlockSnapshot, IncomingPageRefSnapshot, LinkedRefEntry,
     OutgoingPageRefSnapshot, PageContentSnapshot, PageDetail, PageSummary, RefHighlightSnapshot,
-    SearchMatchField, SearchResult, WorkspaceReadApi,
+    WorkspaceReadApi,
 };
-pub use session::{WatcherFallbackReason, WatcherMode, WorkspaceEvent, WorkspaceSession};
+pub use search::{SearchMatchField, SearchOptions, SearchResponse, SearchResult, SearchScope};
+pub use session::{
+    WatcherFallbackReason, WatcherMode, WorkspaceEvent, WorkspaceSearch, WorkspaceSession,
+};
 pub use span::SourceSpan;
 pub use storage::{create_workspace_root, prepare_workspace_root, validate_workspace_folder_name};
 pub use structure::{
