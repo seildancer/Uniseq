@@ -26,23 +26,12 @@ Open the Handoffs page to see tagged snippets from different days under Linked r
 
 ![Handoffs page with three linked journal snippets, including a bullet with its child](promo/pages.png)
 
-### Workspace search
+### Supporting features
 
-Find a note by a phrase you remember. Searching for “release notes” finds both the dated journal entry and related pages.
-
-![Workspace search results for release notes across pages and journals](promo/search.png)
-
-### Sync setup
-
-Connect a workspace through Uniseq Sync or a custom sync URL.
-
-![Remote workspace setup with Uniseq Sync and Custom URL options](promo/sync.png)
-
-### AI Chat setup
-
-Open AI Chat beside a note and connect your OpenAI API key to chat about selected notes.
-
-![OpenAI connection panel beside the Handoffs page and its linked references](promo/aichat.png)
+| Workspace search | Sync setup | AI Chat setup |
+| --- | --- | --- |
+| [![Workspace search results for release notes across pages and journals](promo/search.png)](promo/search.png) | [![Remote workspace setup with Uniseq Sync and Custom URL options](promo/sync.png)](promo/sync.png) | [![OpenAI connection panel beside the Handoffs page and its linked references](promo/aichat.png)](promo/aichat.png) |
+| Find a journal entry or page by a phrase you remember. | Connect through Uniseq Sync or a custom URL. | Connect OpenAI and open AI Chat beside a note. |
 
 ## What Uniseq Is
 
