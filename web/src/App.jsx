@@ -49,6 +49,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { platform } from "@tauri-apps/plugin-os";
 import { useMobileKeyboard, useMobileKeyboardForced } from "./hooks/useMobileKeyboard.js";
+import { useMobilePanelSwipe } from "./hooks/useMobilePanelSwipe.js";
 import { useDiaryPrivacy } from "./hooks/useDiaryPrivacy.js";
 import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
 import { coerceSyncProgress } from "./utils/syncProgress.js";
@@ -1040,6 +1041,20 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => window.innerWidth <= 720 || localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true",
   );
+  useMobilePanelSwipe(aiWorkspaceBodyRef, {
+    enabled: isMobile && mode === "workspace" && Boolean(workspace) && !modal && !isKeyboardVisible && !dragState?.active,
+    sidebarOpen: !sidebarCollapsed,
+    chatOpen: aiChat.isOpen,
+    onSwipe(panel, open) {
+      if (panel === "sidebar") {
+        handleSetSidebarCollapsed(!open);
+      } else if (open) {
+        void handleOpenAiChat();
+      } else {
+        handleCloseAiChat();
+      }
+    },
+  });
   const dragLongPressTimerRef = useRef(null);
   const dragHoverExpandTimerRef = useRef(null);
   const suppressPageClickRef = useRef(false);
@@ -1354,6 +1369,11 @@ export default function App() {
   function handleCloseAiChat() {
     setAiSplitRequested(false);
     setAiChat((current) => ({ ...current, isOpen: false }));
+  }
+
+  function handleSetSidebarCollapsed(collapsed) {
+    setSidebarCollapsed(collapsed);
+    if (collapsed) setMenuOpen(false);
   }
 
   async function handleStopAiChat() {
@@ -4276,15 +4296,7 @@ export default function App() {
           aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
           title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
           disabled={disabled}
-          onClick={() => {
-            setSidebarCollapsed((collapsed) => {
-              const nextCollapsed = !collapsed;
-              if (nextCollapsed) {
-                setMenuOpen(false);
-              }
-              return nextCollapsed;
-            });
-          }}
+          onClick={() => handleSetSidebarCollapsed(!sidebarCollapsed)}
         >
           <svg className="workspace-sidebar-icon" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="2" y="3" width="12" height="10" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.2" />
@@ -4473,11 +4485,7 @@ export default function App() {
               <div
                 className={`sidebar-mobile-backdrop${sidebarCollapsed ? "" : " sidebar-mobile-backdrop--visible"}`}
                 aria-hidden={sidebarCollapsed}
-                onClick={() => {
-                  if (!sidebarCollapsed) {
-                    setSidebarCollapsed(true);
-                  }
-                }}
+                onClick={() => handleSetSidebarCollapsed(true)}
               />
               <StreamWorkspace
                 streamSelection={streamSelection}
