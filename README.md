@@ -16,9 +16,9 @@
 
 ### Streams
 
-Use a journal for quick notes about your work, ideas, or hobbies, and a diary for personal reflections. In this work journal, `#Handoffs` marks what helped when sharing work across teams.
+Use a journal for quick notes about your work, ideas, or hobbies, and a diary for personal reflections. In this work journal, `#Handoffs` marks what helped when sharing work across teams. Jot down follow-ups in the Scratchpad above the dated entries.
 
-![Work journal with tagged handoff notes and a nested bullet beside blurred diary entries](promo/streams.png)
+![Scratchpad with two follow-up notes above a tagged work journal and blurred diary entries](promo/streams.png)
 
 ### Pages and linked references
 
