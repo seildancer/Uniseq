@@ -2391,6 +2391,11 @@ export default function App() {
     setStreamOrder(nextOrderedStreamNames);
   }
 
+  function openNewPage() {
+    setRenameValue("");
+    setModal({ type: "new_page" });
+  }
+
   async function handleCreatePage(title, parentPageId) {
     const trimmed = title.trim();
     if (!trimmed) return;
@@ -3051,10 +3056,10 @@ export default function App() {
     const openingIcloud = remoteOpenTab === "icloud";
     return (
       <form className="create-form" onSubmit={openingIcloud ? handleOpenIcloudWorkspace : handleOpenRemoteWorkspace}>
-        <div className="remote-provider-toggle" role="tablist">
+        <div className="remote-provider-options" role="group" aria-label="Remote provider">
           {isIos ? (
             <button
-              className={remoteOpenTab === "icloud" ? "onboard-tab onboard-tab--active" : "onboard-tab"}
+              aria-pressed={remoteOpenTab === "icloud"}
               type="button"
               onClick={() => handleSelectRemoteOpenTab("icloud")}
             >
@@ -3062,14 +3067,14 @@ export default function App() {
             </button>
           ) : null}
           <button
-            className={remoteOpenTab === "uniseq" ? "onboard-tab onboard-tab--active" : "onboard-tab"}
+            aria-pressed={remoteOpenTab === "uniseq"}
             type="button"
             onClick={() => handleSelectRemoteOpenTab("uniseq")}
           >
             Uniseq Sync
           </button>
           <button
-            className={remoteOpenTab === "custom" ? "onboard-tab onboard-tab--active" : "onboard-tab"}
+            aria-pressed={remoteOpenTab === "custom"}
             type="button"
             onClick={() => handleSelectRemoteOpenTab("custom")}
           >
@@ -4255,9 +4260,13 @@ export default function App() {
         <div className="onboard-topbar" onMouseDown={handleWindowDragMouseDown}>
           {renderWindowControls()}
         </div>
-        <section className="boot-panel minimal-panel">
-          <h1>Uniseq</h1>
-          <p className="status-copy">Opening last workspace...</p>
+        <section className="workspace-splash">
+          <div className="splash-signature">
+            <img src="/uniseq.svg" alt="" width="44" height="44" />
+            <h1>Uniseq</h1>
+          </div>
+          <p role="status">Opening your last workspace…</p>
+          <span className="splash-activity" aria-hidden="true" />
         </section>
         {syncIndicator && <div className="workspace-notifications">{syncIndicator}</div>}
         {renderSyncProgressOverlay()}
@@ -4515,10 +4524,7 @@ export default function App() {
                         type="button"
                         className="stream-add-btn"
                         title="New page"
-                        onClick={() => {
-                          setRenameValue("");
-                          setModal({ type: "new_page" });
-                        }}
+                        onClick={openNewPage}
                       >
                         <svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                           <path d="M5 1v8M1 5h8" />
@@ -4528,7 +4534,9 @@ export default function App() {
 
                     <div className="sidebar-section-scroll">
                       {regularPages.length === 0 ? (
-                        <p className="empty-state">No regular pages yet.</p>
+                        <button className="first-page-action" type="button" onClick={openNewPage}>
+                          Create your first page
+                        </button>
                       ) : (
                         <PageTree
                           nodes={pageTree}
@@ -5456,7 +5464,7 @@ export default function App() {
                 aria-selected={onboardingTab === "remote"}
                 onClick={() => setOnboardingTab("remote")}
               >
-                Create/Open Remote
+                Remote workspace
               </button>
             </div>
 

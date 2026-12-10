@@ -93,8 +93,7 @@ button:disabled {
   align-items: stretch;
 }
 
-.hero-panel,
-.boot-panel {
+.hero-panel {
   width: min(760px, 100%);
   border: 1px solid var(--line);
   border-radius: 18px;
@@ -106,9 +105,57 @@ button:disabled {
   padding: 24px;
 }
 
-.boot-panel {
-  max-width: 420px;
-  padding: 24px;
+.workspace-splash {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+}
+
+.splash-signature {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.splash-signature h1 {
+  margin: 0;
+  font: normal 54px/1 Georgia, serif;
+  letter-spacing: -0.055em;
+}
+
+.workspace-splash p {
+  margin: 18px 0 16px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.splash-activity {
+  width: 64px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+
+.splash-activity::after {
+  content: "";
+  display: block;
+  width: 24px;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tag);
+  animation: splash-travel 1.5s ease-in-out infinite alternate;
+}
+
+@keyframes splash-travel {
+  to { transform: translateX(40px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-activity::after {
+    animation: none;
+    margin: auto;
+  }
 }
 
 .progress-overlay {
@@ -536,6 +583,41 @@ h2 {
   display: grid;
   gap: 8px;
   padding: 10px 0 0;
+}
+
+.remote-provider-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.remote-provider-options button,
+.first-page-action {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+.remote-provider-options button:hover,
+.first-page-action:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.remote-provider-options button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.first-page-action {
+  margin-top: 8px;
+  color: var(--tag);
+  background: var(--tag-bg);
+  text-align: start;
 }
 
 .feature-badge {
@@ -2711,6 +2793,12 @@ h2 {
   border-top: 1px solid color-mix(in srgb, var(--line) 88%, transparent 12%);
 }
 
+.linked-refs-empty {
+  margin-bottom: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 .linked-refs-heading,
 .linked-refs-source-meta {
   display: flex;
@@ -3346,8 +3434,7 @@ code {
     --mobile-toolbar-button-size: 44px;
   }
 
-  .hero-panel,
-  .boot-panel {
+  .hero-panel {
     border-radius: 14px;
     padding: 18px;
   }
