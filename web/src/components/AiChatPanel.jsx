@@ -86,7 +86,7 @@ function IconButton({ icon, label, ...props }) {
   );
 }
 
-function KeySetup({ apiKey, onSave, onOpenLink, onDone, disabled, loadError, isMobile, modelError, models, onRefreshModels }) {
+function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, modelError, models, onRefreshModels }) {
   const [replacing, setReplacing] = useState(false);
   const [value, setValue] = useState("");
   const [visible, setVisible] = useState(false);
@@ -186,13 +186,9 @@ function KeySetup({ apiKey, onSave, onOpenLink, onDone, disabled, loadError, isM
               Cancel
             </button>
           ) : (
-            <button
-              className="ai-text-button"
-              type="button"
-              onClick={() => onOpenLink("https://platform.openai.com/api-keys")}
-            >
+            <a className="ai-text-button" href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">
               Get an API key <span aria-hidden="true">&#8599;</span>
-            </button>
+            </a>
           )}
           <small>
             Your key is saved on this device.
@@ -345,7 +341,6 @@ export default function AiChatPanel({
   onStop,
   onRetry,
   onSaveToNote,
-  onOpenLink,
 }) {
   const dialogRef = useRef(null);
   const transcriptRef = useRef(null);
@@ -551,7 +546,6 @@ export default function AiChatPanel({
               loadError={keyError}
               onSave={onApiKeyChange}
               onDone={returnToChat}
-              onOpenLink={onOpenLink}
             />
           )
         ) : view === "history" ? (

@@ -3068,11 +3068,6 @@ fn stop_watching(state: State<'_, AppState>) -> CommandResult<bool> {
 }
 
 #[tauri::command]
-fn open_url(url: String) {
-    let _ = open::that(url);
-}
-
-#[tauri::command]
 fn get_default_workspace_path(app: AppHandle) -> CommandResult<String> {
     let workspace_path = default_workspace_path(&app)?;
     Ok(workspace_path.to_string_lossy().replace('\\', "/"))
@@ -3214,6 +3209,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
         .setup(|app| {
             use tauri_plugin_deep_link::DeepLinkExt;
@@ -3305,7 +3301,6 @@ pub fn run() {
             take_last_watch_error,
             start_watching,
             stop_watching,
-            open_url,
             get_default_workspace_path,
             open_or_create_default_workspace,
             open_icloud_workspace,

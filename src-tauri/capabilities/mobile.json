@@ -6,6 +6,8 @@
   "platforms": ["android", "iOS"],
   "permissions": [
     "core:default",
-    "os:default"
+    "os:default",
+    "opener:allow-open-url",
+    "opener:allow-default-urls"
   ]
 }

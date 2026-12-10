@@ -4753,7 +4753,6 @@ export default function App() {
                     handleNavigateToPageId(pageId);
                   }}
                   onClose={handleCloseAiChat}
-                  onOpenLink={(url) => void invoke("open_url", { url })}
                   onNewChat={(scope, preserveDraft) => void handleNewAiChat(scope, preserveDraft)}
                   onNewPrivateChat={(scope, preserveDraft) => void handleNewPrivateAiChat(scope, preserveDraft)}
                   onSelectSession={(sessionId) => void handleSelectAiChatSession(sessionId)}
