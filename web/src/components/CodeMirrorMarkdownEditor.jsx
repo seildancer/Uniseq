@@ -38,6 +38,7 @@ export default function CodeMirrorMarkdownEditor({
   const activityRef = useRef(null);
   const parentRef = useRef(null);
   const viewRef = useRef(null);
+  const refreshAutocompleteRef = useRef(null);
   const latestProps = useRef(null);
   latestProps.current = { text, revision, pages, onNavigate, onMarkdownUpdatedRef, onSyncReload, onStaleSnapshot, onFocusChange };
 
@@ -128,6 +129,10 @@ export default function CodeMirrorMarkdownEditor({
             },
           }),
           EditorView.updateListener.of((update) => {
+            if (update.view.hasFocus && update.transactions.some((tr) => (tr.docChanged || tr.selection)
+              && !tr.annotation(externalMarkdownChange) && !tr.isUserEvent("input.complete"))) {
+              refreshAutocompleteRef.current?.();
+            }
             if (update.docChanged && update.transactions.some((tr) => tr.docChanged && !tr.annotation(externalMarkdownChange))) {
               latestProps.current.onMarkdownUpdatedRef.current?.(readMarkdown(update.state));
             }
@@ -243,10 +248,16 @@ export default function CodeMirrorMarkdownEditor({
   }, [documentKey, syncPageId, workspaceRoot, editorGetRef, focusEditorRef, flushRef]);
 
   return (
-    <AutocompleteEditor get={() => viewRef.current} pages={pages} className={className} onFocusChange={(focused) => {
-      if (focused) void activityRef.current?.enterEditing();
-      else activityRef.current?.leaveEditing();
-    }}>
+    <AutocompleteEditor
+      get={() => viewRef.current}
+      refreshAutocompleteRef={refreshAutocompleteRef}
+      pages={pages}
+      className={className}
+      onFocusChange={(focused) => {
+        if (focused) void activityRef.current?.enterEditing();
+        else activityRef.current?.leaveEditing();
+      }}
+    >
       <div className="markdown-editor-view" ref={parentRef} />
     </AutocompleteEditor>
   );

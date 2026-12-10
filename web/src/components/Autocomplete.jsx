@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { EditorSelection } from "@codemirror/state";
 import { invoke } from "@tauri-apps/api/core";
@@ -11,7 +11,7 @@ function detectTagTrigger(text) {
   if (bracketMatch) {
     return { kind: "bracket", query: bracketMatch[1], triggerStart: bracketMatch.index };
   }
-  const hashMatch = text.match(/#([a-zA-Z0-9_/.-]*)$/);
+  const hashMatch = text.match(/#([\p{L}\p{N}_/.-]*)$/u);
   if (hashMatch) {
     return { kind: "hash", query: hashMatch[1], triggerStart: hashMatch.index };
   }
@@ -20,6 +20,7 @@ function detectTagTrigger(text) {
 
 export default function AutocompleteEditor({
   get,
+  refreshAutocompleteRef,
   pages,
   children,
   className = "markdown-editor",
@@ -27,17 +28,19 @@ export default function AutocompleteEditor({
 }) {
   const [autocomplete, setAutocomplete] = useState(null);
   const activeItemRef = useRef(null);
-  const suppressNextCheckRef = useRef(false);
+  const checkFrameRef = useRef(null);
   const rootRef = useRef(null);
   const dropdownRef = useRef(null);
 
   function clearAutocomplete() {
+    cancelAnimationFrame(checkFrameRef.current);
+    checkFrameRef.current = null;
     setAutocomplete(null);
   }
 
   function getBlockInfo() {
     const view = get();
-    if (!view || view.state.readOnly || view.composing) return null;
+    if (!view || !view.hasFocus || view.state.readOnly) return null;
     if (isSelectionInsideCode(view.state)) return null;
     const { from, empty } = view.state.selection.main;
     if (!empty) return null;
@@ -64,7 +67,7 @@ export default function AutocompleteEditor({
     const createName = suggestions.length === 0 && trigger.query.length > 0 ? trigger.query : null;
     if (!suggestions.length && !createName) { setAutocomplete(null); return; }
     const coords = view.coordsAtPos(from);
-    if (!coords) return;
+    if (!coords) { setAutocomplete(null); return; }
     setAutocomplete((prev) => {
       const maxIdx = suggestions.length - 1 + (createName ? 1 : 0);
       const sameStart = prev?.blockStart === blockStart && prev?.triggerStart === trigger.triggerStart;
@@ -76,12 +79,33 @@ export default function AutocompleteEditor({
     });
   }
 
+  function scheduleAutocompleteCheck() {
+    if (checkFrameRef.current !== null) return;
+    // Read cursor coordinates after CodeMirror finishes updating the view.
+    checkFrameRef.current = requestAnimationFrame(() => {
+      checkFrameRef.current = null;
+      checkAutocomplete();
+    });
+  }
+
+  useLayoutEffect(() => {
+    refreshAutocompleteRef.current = scheduleAutocompleteCheck;
+  });
+
+  useLayoutEffect(() => () => {
+    refreshAutocompleteRef.current = null;
+    cancelAnimationFrame(checkFrameRef.current);
+    checkFrameRef.current = null;
+  }, [refreshAutocompleteRef]);
+
   function applyAutocomplete(page) {
     const info = getBlockInfo();
-    if (!info) return;
+    if (!info) return false;
     const { view, from, blockStart, textBefore } = info;
     const trigger = detectTagTrigger(textBefore);
-    if (!trigger) return;
+    if (view.compositionStarted || !trigger || trigger.query !== autocomplete.trigger.query
+      || trigger.kind !== autocomplete.trigger.kind || blockStart !== autocomplete.blockStart
+      || trigger.triggerStart !== autocomplete.triggerStart) return false;
     const name = page ? pageRefBody(page.page_id) : autocomplete.createName;
     if (!page && autocomplete.createName) {
       invoke("create_page", { pageId: `pages:${autocomplete.createName}` }).catch(console.error);
@@ -94,8 +118,8 @@ export default function AutocompleteEditor({
       userEvent: "input.complete",
     });
     view.focus();
-    setAutocomplete(null);
-    suppressNextCheckRef.current = true;
+    clearAutocomplete();
+    return true;
   }
 
   function focusEditorFromChrome(event) {
@@ -144,11 +168,9 @@ export default function AutocompleteEditor({
         clearAutocomplete();
         onFocusChange?.(false);
       }}
-      onMouseUpCapture={() => {
-        requestAnimationFrame(checkAutocomplete);
-      }}
+      onMouseUpCapture={scheduleAutocompleteCheck}
       onKeyDownCapture={(e) => {
-        if (!autocomplete || e.nativeEvent.isComposing || get()?.composing) return;
+        if (!autocomplete || e.nativeEvent.isComposing || get()?.compositionStarted) return;
         if (e.key === "ArrowDown") {
           e.preventDefault();
           e.stopPropagation();
@@ -161,24 +183,16 @@ export default function AutocompleteEditor({
           e.stopPropagation();
           setAutocomplete((prev) => ({ ...prev, activeIdx: Math.max(prev.activeIdx - 1, 0) }));
         } else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
-          e.preventDefault();
-          e.stopPropagation();
           const isCreate = autocomplete.activeIdx === autocomplete.suggestions.length;
-          applyAutocomplete(isCreate ? null : autocomplete.suggestions[autocomplete.activeIdx]);
+          if (applyAutocomplete(isCreate ? null : autocomplete.suggestions[autocomplete.activeIdx])) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
         } else if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
-          setAutocomplete(null);
-          suppressNextCheckRef.current = true;
+          clearAutocomplete();
         }
-      }}
-      onKeyUp={(e) => {
-        if (autocomplete && ["ArrowUp", "ArrowDown", "Escape", "Enter", "Tab"].includes(e.key)) return;
-        if (suppressNextCheckRef.current) {
-          suppressNextCheckRef.current = false;
-          return;
-        }
-        checkAutocomplete();
       }}
     >
       {children}
