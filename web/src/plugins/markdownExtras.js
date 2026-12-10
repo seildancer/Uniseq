@@ -5,17 +5,7 @@ import { isMarkdownCodeAt } from "../utils/autocompleteCodeGuards";
 
 const imageSizePattern = /^\{:height (\d+), :width (\d+)\}/;
 
-class ListBullet extends WidgetType {
-  toDOM() {
-    const bullet = document.createElement("span");
-    bullet.className = "markdown-list-bullet";
-    bullet.setAttribute("aria-hidden", "true");
-    bullet.textContent = "•";
-    return bullet;
-  }
-}
-
-const listBullet = Decoration.replace({ widget: new ListBullet() });
+const listMarker = Decoration.mark({ class: "markdown-list-marker" });
 const headingMarkerOnly = Decoration.line({ class: "markdown-heading-marker-only" });
 const codeLine = Decoration.line({ class: "markdown-code-line" });
 const blockLineStyles = new Map([
@@ -163,7 +153,17 @@ function buildDecorations(view, workspaceRoot) {
             ranges.push(blockStyle.range(state.doc.line(number).from));
           }
         } else if (name === "ListMark" && node.parent?.parent?.name === "BulletList") {
-          ranges.push(listBullet.range(from, to));
+          // Android text selection needs the marker to occupy its source position.
+          ranges.push(listMarker.range(from, to));
+        } else if (name === "URL" && !["Image", "Link", "LinkReference"].includes(node.parent?.name)) {
+          const href = state.sliceDoc(from, to);
+          if (/^https?:\/\//i.test(href)) {
+            ranges.push(Decoration.mark({
+              tagName: "a",
+              class: "cm-url-link",
+              attributes: { href, target: "_blank", rel: "noopener noreferrer" },
+            }).range(from, to));
+          }
         } else if (name.startsWith("ATXHeading") && /^#{1,6}[ \t]*$/.test(state.sliceDoc(from, to))) {
           ranges.push(headingMarkerOnly.range(state.doc.lineAt(from).from));
         } else if (name === "HorizontalRule" && !touches(from, to)) {
@@ -212,6 +212,14 @@ export function markdownExtras(workspaceRoot, openPage) {
     }
   }, {
     decorations: (plugin) => plugin.decorations,
+    eventObservers: {
+      touchstart(event, view) {
+        // Focus before Android begins its native long-press selection.
+        if (!view.hasFocus && event.target.closest?.("a.cm-url-link")) {
+          view.contentDOM.focus({ preventScroll: true });
+        }
+      },
+    },
     eventHandlers: {
       click(event) {
         const tag = event.target.closest?.(".tag-link-hash");

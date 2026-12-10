@@ -3140,8 +3140,17 @@ code {
   font-size: 0.7em;
 }
 
-.markdown-editor .cm-editor :is(.cm-link, .cm-link-widget, .cm-wikilink, .cm-wikilink-widget) {
+.markdown-editor .cm-editor :is(.cm-link, .cm-link-widget, .cm-wikilink, .cm-wikilink-widget, .cm-url-link) {
   color: var(--tag);
+}
+
+.markdown-editor .cm-url-link {
+  padding-inline-end: 1.05em;
+  background: right center / 0.8em no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%233d7060' stroke-width='1.5'%3E%3Cpath d='M4 12 12 4M5 4h7v7'/%3E%3C/svg%3E");
+}
+
+.markdown-editor .cm-url-link:dir(rtl) {
+  background-position: left center;
 }
 
 .markdown-editor .cm-editor :is(.cm-link-source, .cm-wikilink-source) {
@@ -3218,10 +3227,24 @@ code {
   transition: none;
 }
 
-.markdown-editor .markdown-list-bullet {
-  display: inline-block;
-  min-width: 0.6em;
+.markdown-editor .cm-editor .markdown-list-marker {
+  /* Paint the bullet without changing the text WebView selects. */
+  font-family: monospace;
   color: var(--ink);
+  -webkit-text-fill-color: transparent;
+  background: radial-gradient(circle, currentColor 0.1em, transparent 0.13em);
+}
+
+.markdown-editor .cm-editor .markdown-list-marker > .cm-formatting-block {
+  font: inherit;
+  opacity: 1;
+  transition: none;
+}
+
+@media (forced-colors: active) {
+  .markdown-editor .cm-editor .markdown-list-marker {
+    -webkit-text-fill-color: currentColor;
+  }
 }
 
 .markdown-editor--linked-ref,
