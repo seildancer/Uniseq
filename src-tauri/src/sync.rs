@@ -1672,8 +1672,13 @@ fn read_local_file(root: &Path, relative: &Path) -> SyncResult<Option<Vec<u8>>> 
 
 // Call while holding the workspace controller lock shared with editor registration.
 fn editor_is_active(state: &super::AppState, root: &Path, relative: &Path) -> bool {
-    let Ok(page_id) = PageId::from_workspace_path(relative) else {
-        return false;
+    let page_id = if relative == Path::new(super::SCRATCHPAD_PATH) {
+        super::SCRATCHPAD_EDITOR_ID.to_owned()
+    } else {
+        let Ok(page_id) = PageId::from_workspace_path(relative) else {
+            return false;
+        };
+        super::page_id_to_string(&page_id)
     };
     state
         .sync_editors
@@ -1681,7 +1686,7 @@ fn editor_is_active(state: &super::AppState, root: &Path, relative: &Path) -> bo
         .unwrap()
         .contains(&super::sync_editor::EditorFile {
             root: super::workspace_path_to_string(root),
-            page_id: super::page_id_to_string(&page_id),
+            page_id,
         })
 }
 
@@ -1713,13 +1718,14 @@ fn apply_remote_file(
         return Ok(false);
     }
     let page = PageId::from_workspace_path(&relative).is_ok();
+    let scratchpad = relative == Path::new(super::SCRATCHPAD_PATH);
     let current = read_local_file(root, &relative)?;
     if current.as_deref().map(LocalFileMeta::from_bytes).as_ref() != expected {
         return Ok(false);
     }
     match content {
         Some(content) => {
-            if page && session.is_some() && std::str::from_utf8(content).is_err() {
+            if (page || scratchpad) && session.is_some() && std::str::from_utf8(content).is_err() {
                 return Err(SyncError::new(format!("remote page '{path}' is not UTF-8")));
             }
             write_file_atomically(&root.join(&relative), content)?;
@@ -1730,6 +1736,9 @@ fn apply_remote_file(
         session
             .reconcile_workspace_file(relative)
             .map_err(|error| SyncError::new(error.to_string()))?;
+    }
+    if scratchpad && let Some(app) = app {
+        let _ = app.emit("scratchpad-changed", super::workspace_path_to_string(root));
     }
     Ok(true)
 }
@@ -1890,7 +1899,7 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> SyncResult<()> {
     write_file_atomically(path, serde_json::to_string_pretty(value)?.as_bytes())
 }
 
-fn write_file_atomically(path: &Path, contents: &[u8]) -> SyncResult<()> {
+pub(crate) fn write_file_atomically(path: &Path, contents: &[u8]) -> SyncResult<()> {
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
     if let Some(parent) = path.parent() {
@@ -2716,6 +2725,7 @@ mod tests {
         fs::create_dir_all(root.join("uniseq")).unwrap();
         fs::create_dir_all(root.join(".uniseq-page-transaction")).unwrap();
         fs::write(root.join("pages").join("A.md"), "a").unwrap();
+        fs::write(root.join(super::super::SCRATCHPAD_PATH), "quick note").unwrap();
         fs::write(root.join("uniseq").join("sync-config.json"), "{}").unwrap();
         fs::write(root.join("uniseq").join("sync-auth.json"), "{}").unwrap();
         fs::write(root.join("uniseq").join("sync-state.json"), "{}").unwrap();
@@ -2728,6 +2738,7 @@ mod tests {
         let files = scan_local_files(&root).unwrap();
 
         assert!(files.contains_key("pages/A.md"));
+        assert!(files.contains_key(super::super::SCRATCHPAD_PATH));
         assert!(!files.contains_key("uniseq/sync-config.json"));
         assert!(!files.contains_key("uniseq/sync-auth.json"));
         assert!(!files.contains_key("uniseq/sync-state.json"));

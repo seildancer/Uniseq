@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { WorkspaceContext } from "../WorkspaceContext.js";
 import { breadcrumbItemsForStreamSelection } from "./EditorBreadcrumb.jsx";
 import SidebarCalendar from "./SidebarCalendar.jsx";
 import StreamView from "./StreamView.jsx";
+import Scratchpad from "./Scratchpad.jsx";
 import DiaryPinControl from "./DiaryPinControl.jsx";
 import { areArraysEqual } from "../utils/arrays.js";
 import {
@@ -44,6 +46,7 @@ export default function StreamWorkspace({
   onRefresh,
   panelChrome,
 }) {
+  const workspaceRoot = useContext(WorkspaceContext);
   const { diaryBlurEnabled, lockDiary } = diaryPrivacy;
   const sidebarRef = useRef(null);
   const editorScrollRef = useRef(null);
@@ -611,11 +614,16 @@ export default function StreamWorkspace({
       {streamSelection ? (
         <section className={`editor-panel editor-panel--stream${isKeyboardVisible ? " editor-panel--keyboard-visible" : ""}`}>
           {panelChrome(breadcrumbItemsForStreamSelection(streamSelection))}
-          <div
-            ref={editorScrollRef}
-            className={`editor-panel-scroll${isKeyboardVisible ? " editor-panel-scroll--keyboard-visible" : ""}`}
-          >
-            {streamEditor}
+          <div className="stream-panel-body">
+            {streamSelection.kind === "stream_dual" && (
+              <Scratchpad key={workspaceRoot} onError={onError} />
+            )}
+            <div
+              ref={editorScrollRef}
+              className={`editor-panel-scroll${isKeyboardVisible ? " editor-panel-scroll--keyboard-visible" : ""}`}
+            >
+              {streamEditor}
+            </div>
           </div>
         </section>
       ) : fallbackEditor}

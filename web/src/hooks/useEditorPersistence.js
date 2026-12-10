@@ -11,6 +11,11 @@ export function useEditorPersistence({
   onMarkdownUpdatedRef,
   onConflict,
   onPersisted,
+  write = (draft, expectedRevision) => invoke("write_page_content", {
+    pageId,
+    text: draft,
+    expectedRevision,
+  }),
 }) {
   const revisionRef = useRef(revision);
   const { latestTextRef, persistedTextRef, acceptExternalText } = useDebouncedEditorSave({
@@ -19,11 +24,7 @@ export function useEditorPersistence({
     flushRef,
     onMarkdownUpdatedRef,
     onConflict,
-    write: (draft) => invoke("write_page_content", {
-      pageId,
-      text: draft,
-      expectedRevision: revisionRef.current,
-    }),
+    write: (draft) => write(draft, revisionRef.current),
     onPersisted(updated, options) {
       revisionRef.current = updated.revision;
       onPersisted?.(updated, options);
