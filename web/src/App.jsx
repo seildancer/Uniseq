@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { WorkspaceContext } from "./WorkspaceContext.js";
 import Editor from "./Editor.jsx";
@@ -14,6 +14,7 @@ import {
 import LinkedReferences from "./components/LinkedReferences.jsx";
 import StreamWorkspace from "./components/StreamWorkspace.jsx";
 import SyncConflictComparison from "./components/SyncConflictComparison.jsx";
+import { WorkspaceSyncIndicator, WorkspaceSyncRetry } from "./components/WorkspaceSyncProgress.jsx";
 import WorkspaceSearch, { SearchIcon } from "./components/WorkspaceSearch.jsx";
 import { areArraysEqual } from "./utils/arrays.js";
 import pageLeafName from "./utils/pageLeafName.js";
@@ -41,7 +42,8 @@ import {
   readDualStreamNames,
   readSelectedStreamDate,
   selectionForPageId,
-  shouldBumpStreamReloadToken,
+  EMPTY_STREAM_RELOADS,
+  updateStreamReloads,
 } from "./utils/streamWorkspace.js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -52,7 +54,7 @@ import { useMobileKeyboard, useMobileKeyboardForced } from "./hooks/useMobileKey
 import { useMobilePanelSwipe } from "./hooks/useMobilePanelSwipe.js";
 import { useDiaryPrivacy } from "./hooks/useDiaryPrivacy.js";
 import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
-import { coerceSyncProgress } from "./utils/syncProgress.js";
+import { coerceSyncProgress, createSyncProgressStore } from "./utils/syncProgress.js";
 import { resolveRemoteWorkspaceSelection, retainRemoteWorkspaceSelection } from "./utils/remoteWorkspace.js";
 import { attachTouchDragListeners, startLongPressTouchDrag } from "./utils/touchDrag.js";
 
@@ -82,11 +84,6 @@ const INITIAL_REMOTE_STATE = {
   loginPassword: "",
   loginMode: "login",
   loggedInEmail: "",
-};
-
-const SYNC_PROGRESS_OPERATION_LABELS = {
-  initial_pull: "Opening remote workspace",
-  sync: "Syncing workspace",
 };
 
 const ROOT_PARENT_KEY = "__root__";
@@ -125,19 +122,6 @@ function readExpandedPageIds(rootPath) {
 
 function defaultStreamSelection() {
   return { kind: "stream_dual", dateName: todayDateName() };
-}
-
-function shouldLogSyncProgress(progress) {
-  if (!progress) return false;
-  const total = Number(progress.total ?? 0);
-  const current = Number(progress.current ?? 0);
-  return (
-    progress.phase === "listing" ||
-    progress.phase === "finalizing" ||
-    current === 0 ||
-    current === total ||
-    current % 25 === 0
-  );
 }
 
 function pageLabel(page) {
@@ -887,7 +871,7 @@ export default function App() {
     index: 0,
   }));
   const [lastStreamDate, setLastStreamDate] = useState(() => todayDateName());
-  const [streamReloadToken, setStreamReloadToken] = useState(0);
+  const [streamReloads, setStreamReloads] = useState(EMPTY_STREAM_RELOADS);
   const [selectedPageText, setSelectedPageText] = useState("");
   const [selectedPageRevision, setSelectedPageRevision] = useState(null);
   const [linkedRefs, setLinkedRefs] = useState([]);
@@ -950,7 +934,8 @@ export default function App() {
   const [onboardingTab, setOnboardingTab] = useState("create");
   const [remoteOpenTab, setRemoteOpenTab] = useState("uniseq");
   const [syncStatus, setSyncStatus] = useState(null);
-  const [syncProgress, setSyncProgress] = useState(null);
+  const [initialPullProgress, setInitialPullProgress] = useState(null);
+  const [workspaceSyncProgress] = useState(createSyncProgressStore);
   const [foregroundSync, setForegroundSync] = useState(null);
   const [startupSyncError, setStartupSyncError] = useState(null);
   const manualSyncRunningRef = useRef(false);
@@ -1039,7 +1024,7 @@ export default function App() {
     return Math.max(SIDEBAR_MIN_WIDTH_PX, stored);
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
-    () => window.innerWidth <= 720 || localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true",
+    () => isMobile || localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true",
   );
   useMobilePanelSwipe(aiWorkspaceBodyRef, {
     enabled: isMobile && mode === "workspace" && Boolean(workspace) && !modal && !isKeyboardVisible && !dragState?.active,
@@ -1084,12 +1069,14 @@ export default function App() {
     (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.userAgent)),
     []);
 
-  const regularPages = pages.filter((page) => readStreamName(page.location) === null);
-  const pageTree = buildPageTree(regularPages, pageOrderByParent);
-  const regularPagesById = new Map(regularPages.map((page) => [page.page_id, page]));
-  const pagesById = new Map(pages.map((page) => [page.page_id, page]));
+  const regularPages = useMemo(() => pages.filter((page) => readStreamName(page.location) === null), [pages]);
+  const pageTree = useMemo(() => buildPageTree(regularPages, pageOrderByParent), [regularPages, pageOrderByParent]);
+  const regularPagesById = useMemo(() => new Map(regularPages.map((page) => [page.page_id, page])), [regularPages]);
+  const pagesById = useMemo(() => new Map(pages.map((page) => [page.page_id, page])), [pages]);
   const selection = selectionHistoryState.entries[selectionHistoryState.index] ?? defaultStreamSelection();
   const selectedPageId = selection.kind === "page" ? selection.pageId : "";
+  const selectedPageIdRef = useRef(selectedPageId);
+  selectedPageIdRef.current = selectedPageId;
   const streamSelection = selection.kind === "page" ? null : selection;
   const selectedStreamDate = readSelectedStreamDate(selection, lastStreamDate);
   const orderedStreamNames = useMemo(
@@ -1414,7 +1401,7 @@ export default function App() {
   }
 
   async function startAiChatSession(privateMode = false, scope = null, preserveDraft = false) {
-    if (aiChatRequestRef.current) return;
+    if (!workspace || aiChatRequestRef.current) return;
     const contextSpec = scope ?? buildAiChatContextSpec(selection, dualStreamNames);
     const navigationContextSpec = buildAiChatContextSpec(selection, dualStreamNames);
     if (!contextSpec) {
@@ -1432,7 +1419,11 @@ export default function App() {
       draft: preserveDraft ? current.draft : "",
     }));
     try {
-      const openedSession = await invoke("open_ai_chat_session", { contextSpec, privateMode });
+      const openedSession = await invoke("open_ai_chat_session", {
+        root: workspace.root_path.replaceAll("\\", "/"),
+        contextSpec,
+        privateMode,
+      });
       if (seq !== aiChatOpenSeqRef.current) {
         return;
       }
@@ -1459,6 +1450,7 @@ export default function App() {
   }
 
   async function handleOpenAiChat() {
+    if (isMobile) handleSetSidebarCollapsed(true);
     if (isMobile && (aiChat.contextSpec || aiChat.sessionId)) {
       setAiChat((current) => ({ ...current, isOpen: true }));
       return;
@@ -1695,16 +1687,13 @@ export default function App() {
       <div className="window-controls" data-no-window-drag="true">
         {showWorkspaceControls ? (
           <>
-            {workspace && !isSyncing && syncConflicts.length === 0 && startupSyncError ? (
-              <button
-                className="window-control-button window-control-button--sync-retry"
-                type="button"
-                title={startupSyncError}
-                aria-label="Sync failed. Retry workspace sync"
-                onClick={() => void handleSyncNow()}
-              >
-                Retry sync
-              </button>
+            {workspace && syncConflicts.length === 0 && startupSyncError ? (
+              <WorkspaceSyncRetry
+                store={workspaceSyncProgress}
+                error={startupSyncError}
+                foregroundSync={foregroundSync}
+                onRetry={() => void handleSyncNow()}
+              />
             ) : null}
             {streamSelection ? (
               <button
@@ -1779,15 +1768,17 @@ export default function App() {
     void handleSyncNow();
   }
 
-  async function loadWorkspaceLists() {
+  async function loadWorkspaceLists(commit = (update) => update()) {
     const [allPages, allStreamNames, order] = await Promise.all([
       invoke("all_pages"),
       invoke("all_streams"),
       invoke("page_order"),
     ]);
-    setPages(allPages);
-    setStreamNames(allStreamNames);
-    setPageOrderByParent(order.sibling_order_by_parent ?? {});
+    commit(() => {
+      setPages(allPages);
+      setStreamNames(allStreamNames);
+      setPageOrderByParent(order.sibling_order_by_parent ?? {});
+    });
   }
 
   function openSearchResult(result) {
@@ -1912,7 +1903,7 @@ export default function App() {
     setActiveWorkspace(openedWorkspace);
     resetSelectionHistory(defaultStreamSelection());
     setLastStreamDate(todayDateName());
-    setStreamReloadToken(0);
+    setStreamReloads(EMPTY_STREAM_RELOADS);
     setSelectedPageText("");
     setSelectedPageRevision(null);
     setLinkedRefs([]);
@@ -1947,7 +1938,7 @@ export default function App() {
       setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
-      setStreamReloadToken(0);
+      setStreamReloads(EMPTY_STREAM_RELOADS);
       setSelectedPageText("");
       setSelectedPageRevision(null);
       setLinkedRefs([]);
@@ -1974,7 +1965,7 @@ export default function App() {
       setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
-      setStreamReloadToken(0);
+      setStreamReloads(EMPTY_STREAM_RELOADS);
       setSelectedPageText("");
       setSelectedPageRevision(null);
       setLinkedRefs([]);
@@ -2076,7 +2067,7 @@ export default function App() {
       setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
-      setStreamReloadToken(0);
+      setStreamReloads(EMPTY_STREAM_RELOADS);
       setSelectedPageText("");
       setSelectedPageRevision(null);
       setLinkedRefs([]);
@@ -2098,7 +2089,7 @@ export default function App() {
     remoteOpenRunningRef.current = true;
     retryRemoteOnReturnRef.current = false;
     setBusyAction("open-remote");
-    setSyncProgress({
+    setInitialPullProgress({
       operation: "initial_pull",
       phase: "listing",
       current: 0,
@@ -2139,7 +2130,7 @@ export default function App() {
       setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
-      setStreamReloadToken(0);
+      setStreamReloads(EMPTY_STREAM_RELOADS);
       setSelectedPageText("");
       setSelectedPageRevision(null);
       setLinkedRefs([]);
@@ -2154,7 +2145,7 @@ export default function App() {
       setActionError(normalizeError(error));
     } finally {
       remoteOpenRunningRef.current = false;
-      setSyncProgress(null);
+      setInitialPullProgress(null);
       setBusyAction("");
     }
     if (retryRemoteOnReturnRef.current && !document.hidden) {
@@ -2321,7 +2312,7 @@ export default function App() {
     setStreamOrder([]);
     resetSelectionHistory(defaultStreamSelection());
     setLastStreamDate(todayDateName());
-    setStreamReloadToken(0);
+    setStreamReloads(EMPTY_STREAM_RELOADS);
     setSelectedPageText("");
     setSelectedPageRevision(null);
     setLinkedRefs([]);
@@ -2589,7 +2580,7 @@ export default function App() {
     manualSyncRunningRef.current = true;
     console.info("[uniseq-debug] handleSyncNow start");
     setForegroundSync("manual");
-    setSyncProgress({
+    workspaceSyncProgress.set({
       operation: "sync",
       phase: "listing",
       current: 0,
@@ -2617,7 +2608,7 @@ export default function App() {
       return null;
     } finally {
       console.info("[uniseq-debug] handleSyncNow cleanup");
-      setSyncProgress(null);
+      workspaceSyncProgress.set(null);
       manualSyncRunningRef.current = false;
       setForegroundSync((current) => (current === "manual" ? null : current));
     }
@@ -3162,31 +3153,20 @@ export default function App() {
 
   function renderSyncProgressOverlay() {
     if (busyAction !== "open-remote") return null;
-    const activeOperation = "initial_pull";
-
-    const progress = syncProgress?.operation === activeOperation ? syncProgress : null;
-    console.info("[uniseq-debug] renderSyncProgressOverlay", {
-      busyAction,
-      activeOperation,
-      syncProgress,
-      progress,
-    });
+    const progress = initialPullProgress;
     const total = Number(progress?.total ?? 0);
     const current = Math.min(Number(progress?.current ?? 0), total || Number(progress?.current ?? 0));
     const determinate = total > 0;
     const percent = determinate
       ? Math.max(current > 0 ? 4 : 0, Math.round((current / total) * 100))
       : null;
-    const fallbackDetail = activeOperation === "initial_pull"
-      ? "Preparing remote workspace"
-      : "Preparing workspace sync";
 
     return (
       <div className="progress-overlay" role="status" aria-live="polite" aria-busy="true">
         <div className="progress-card">
           <div className="progress-card-copy">
-            <strong>{SYNC_PROGRESS_OPERATION_LABELS[activeOperation]}</strong>
-            <span>{progress?.detail ?? fallbackDetail}</span>
+            <strong>Opening remote workspace</strong>
+            <span>{progress?.detail ?? "Preparing remote workspace"}</span>
           </div>
           <div className={`progress-bar${determinate ? "" : " progress-bar--indeterminate"}`} aria-hidden="true">
             <div className="progress-bar-fill" style={determinate ? { width: `${percent}%` } : undefined} />
@@ -3944,14 +3924,16 @@ export default function App() {
   useEffect(() => {
     const subscriptions = [
       listen("sync-background-finished", ({ payload }) => {
-        setSyncProgress((current) => (current?.operation === "sync" ? null : current));
-        if (payload.full && startupSyncRootRef.current === payload.root) {
-          startupSyncRootRef.current = null;
-          setForegroundSync((current) => (current === "startup" ? null : current));
-          setStartupSyncError(payload.error);
-        } else if (payload.full && !payload.error) {
-          setStartupSyncError(null);
-        }
+        workspaceSyncProgress.set(null);
+        startTransition(() => {
+          if (payload.full && startupSyncRootRef.current === payload.root) {
+            startupSyncRootRef.current = null;
+            setForegroundSync((current) => (current === "startup" ? null : current));
+            setStartupSyncError(payload.error);
+          } else if (payload.full && !payload.error) {
+            setStartupSyncError(null);
+          }
+        });
       }),
     ];
     backgroundSyncListenerReadyRef.current = Promise.all(subscriptions);
@@ -3959,7 +3941,7 @@ export default function App() {
     return () => {
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten(), () => {});
     };
-  }, []);
+  }, [workspaceSyncProgress]);
 
   useEffect(() => {
     isBootEffectMountedRef.current = true;
@@ -4086,93 +4068,110 @@ export default function App() {
     });
   }, [mode, selectedPageId]);
 
-  // Poll watcher events to detect external file changes.
-  useEffect(() => {
-    if (mode !== "workspace") return;
+  const refreshWorkspaceEventsRef = useRef(null);
+  refreshWorkspaceEventsRef.current = async (events, isActive) => {
+    const reloaded = events.some((event) => event.type === "workspace_reloaded");
+    const changedPageIds = new Set(events
+      .filter((event) => event.type === "pages_changed")
+      .flatMap((event) => event.page_ids));
+    const removedPageIds = new Set(events
+      .filter((event) => event.type === "page_removed")
+      .map((event) => event.page_id));
+    if (!reloaded && !changedPageIds.size && !removedPageIds.size) return;
 
-    const id = setInterval(async () => {
-      const events = await invoke("drain_workspace_events").catch(() => []);
-      for (const event of events) {
-        if (shouldBumpStreamReloadToken(event, Boolean(streamSelection))) {
-          setStreamReloadToken((current) => current + 1);
-        }
+    const changes = { reloaded, changedPageIds, removedPageIds };
+    const commit = (update) => {
+      if (isActive()) startTransition(update);
+    };
+    const applyLists = (update) => commit(() => {
+      update?.();
+      setStreamReloads((current) => updateStreamReloads(current, changes));
+      if (!removedPageIds.size) return;
 
-        if (event.type === "workspace_reloaded") {
-          await loadWorkspaceLists().catch(() => { });
-          if (loadedPageId) {
-            await loadPageLinkedRefs(loadedPageId).catch(() => { });
-          }
-        } else if (event.type === "pages_changed") {
-          await loadWorkspaceLists().catch(() => { });
-          if (loadedPageId && event.page_ids.includes(loadedPageId)) {
-            await loadPageContent(loadedPageId).catch(() => { });
-          }
-          if (
-            loadedPageId &&
-            (event.page_ids.includes(loadedPageId) ||
-              linkedRefs.some((entry) => event.page_ids.includes(entry.source_page_id)))
-          ) {
-            await loadPageLinkedRefs(loadedPageId).catch(() => { });
-          }
-        } else if (event.type === "page_removed") {
-          await loadWorkspaceLists().catch(() => { });
-          const currentPageRemoved = event.page_id === loadedPageIdRef.current;
-          transformSelectionHistory((entry, index, currentIndex) =>
-            currentPageRemoved && index === currentIndex
-              ? defaultStreamSelection()
-              : removePageSelectionEntry(entry, event.page_id),
-          currentPageRemoved ? defaultStreamSelection() : { kind: "page", pageId: "" });
-          if (event.page_id === loadedPageId) {
-            setSelectedPageText("");
-            setSelectedPageRevision(null);
-            setLinkedRefs([]);
-            setLoadedPageId(null);
-          }
-          if (linkedRefs.some((entry) => entry.source_page_id === event.page_id)) {
-            await loadPageLinkedRefs(loadedPageId).catch(() => { });
+      transformSelectionHistory((entry, index, currentIndex) => {
+        if (entry.kind !== "page") return entry;
+        for (const pageId of removedPageIds) {
+          if (!removePageSelectionEntry(entry, pageId)) {
+            return index === currentIndex ? defaultStreamSelection() : null;
           }
         }
+        return entry;
+      });
+      if (removedPageIds.has(loadedPageIdRef.current)) {
+        setSelectedPageText("");
+        setSelectedPageRevision(null);
+        setLinkedRefs([]);
+        setLoadedPageId(null);
       }
-    }, 250);
+    });
+    await loadWorkspaceLists(applyLists).catch(() => applyLists());
+    if (!isActive()) return;
 
-    return () => clearInterval(id);
-  }, [mode, loadedPageId, linkedRefs, streamSelection]); // eslint-disable-line react-hooks/exhaustive-deps
+    const pageId = loadedPageIdRef.current;
+    if (!pageId || removedPageIds.has(pageId) || selectedPageIdRef.current !== pageId) return;
+    const commitPage = (update) => {
+      if (selectedPageIdRef.current === pageId) commit(update);
+    };
+    const refreshContent = changedPageIds.has(pageId);
+    const refreshRefs = reloaded || refreshContent || linkedRefs.some(({ source_page_id }) =>
+      changedPageIds.has(source_page_id) || removedPageIds.has(source_page_id));
+    await Promise.allSettled([
+      refreshContent && loadPageContent(pageId, commitPage),
+      refreshRefs && loadPageLinkedRefs(pageId, commitPage),
+    ]);
+  };
+
+  // Apply each batch before draining again so a large pull cannot queue overlapping refreshes.
+  const workspaceRoot = workspace?.root_path;
+  useEffect(() => {
+    if (mode !== "workspace" || !workspaceRoot) return;
+    const root = workspaceRoot.replaceAll("\\", "/");
+    let active = true;
+    let timer = setTimeout(poll, 250);
+    async function poll() {
+      try {
+        const events = await invoke("drain_workspace_events", { root });
+        if (active && events.length) await refreshWorkspaceEventsRef.current(events, () => active);
+      } catch {
+        // The workspace can close between polls.
+      } finally {
+        if (active) timer = setTimeout(poll, 250);
+      }
+    }
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [mode, workspaceRoot]);
 
   // Listen for sync-status events emitted by the Rust background sync loop.
   useEffect(() => {
     let unlisten;
     listen("sync-status", (event) => {
-      setSyncStatus(event.payload);
+      startTransition(() => setSyncStatus(event.payload));
     }).then((fn) => { unlisten = fn; });
     return () => { unlisten?.(); };
   }, []);
 
   useEffect(() => {
     const subscription = listen("sync-progress", (event) => {
-      console.info("[uniseq-debug] sync-progress raw", event.payload);
       const progress = coerceSyncProgress(event.payload);
-      if (!progress) {
-        console.warn("[uniseq-debug] sync-progress ignored", event.payload);
-        return;
-      }
-      console.info("[uniseq-debug] sync-progress coerced", progress);
-      if (!remoteOpenRunningRef.current || progress.operation === "initial_pull") {
-        setSyncProgress({ ...progress, showCount: event.payload.show_count === true });
-      }
-      if (shouldLogSyncProgress(progress)) {
-        console.info("[uniseq] sync progress", progress);
+      if (progress?.operation === "initial_pull" && remoteOpenRunningRef.current) {
+        setInitialPullProgress(progress);
+      } else if (progress?.operation === "sync" && !remoteOpenRunningRef.current) {
+        workspaceSyncProgress.set({ ...progress, showCount: event.payload.show_count === true });
       }
     });
     syncProgressListenerReadyRef.current = subscription;
     void subscription.catch(console.error);
     return () => { void subscription.then((unlisten) => unlisten(), () => {}); };
-  }, []);
+  }, [workspaceSyncProgress]);
 
   useEffect(() => {
     if (mode !== "workspace") {
-      setSyncProgress((current) => (current?.operation === "sync" ? null : current));
+      workspaceSyncProgress.set(null);
     }
-  }, [mode]);
+  }, [mode, workspaceSyncProgress]);
 
   useEffect(() => {
     if (!selectedPageId) {
@@ -4245,13 +4244,8 @@ export default function App() {
     !remoteLocalState.parentPath ||
     !remoteLocalState.folderName.trim();
   const syncConflicts = syncStatus?.conflicts ?? [];
-  const progress = syncProgress?.operation === "sync" ? syncProgress : null;
-  const isSyncing = foregroundSync || progress;
-  const syncCount = progress?.showCount && progress.total ? `${progress.current} / ${progress.total}` : null;
-  const syncIndicator = workspace && isSyncing ? (
-    <span className="sync-indicator" role="status" title={progress?.detail}>
-      {syncCount ? `Syncing ${syncCount}` : "Syncing…"}
-    </span>
+  const syncIndicator = workspace ? (
+    <WorkspaceSyncIndicator store={workspaceSyncProgress} foregroundSync={foregroundSync} />
   ) : null;
 
   if (mode === "booting") {
@@ -4413,14 +4407,14 @@ export default function App() {
               </div>
             )}
           </div>
-          {!sidebarCollapsed && renderSearchControl()}
+          {(isMobile || !sidebarCollapsed) && renderSearchControl()}
         </div>
       </div>
     );
 
     function renderPanelChrome(breadcrumbItems = []) {
       return (
-        <div className={aiChat.isOpen ? "editor-panel-chrome" : "editor-panel-chrome editor-panel-chrome--reserve-corner"} onMouseDown={handleWindowDragMouseDown}>
+        <div className={isMobile || !aiChat.isOpen ? "editor-panel-chrome editor-panel-chrome--reserve-corner" : "editor-panel-chrome"} onMouseDown={handleWindowDragMouseDown}>
           <div className="editor-panel-chrome-main">
             {isMobile ? (
               renderSidebarToggleControl({
@@ -4481,7 +4475,7 @@ export default function App() {
 
             <div
               ref={aiWorkspaceBodyRef}
-              className={`workspace-body${sidebarCollapsed ? " workspace-body--sidebar-collapsed" : ""}${isKeyboardVisible ? " workspace-body--keyboard-visible" : ""}${aiChat.isOpen ? aiSplit ? " workspace-body--chat-split" : " workspace-body--chat" : ""}${isMobile && aiChat.isOpen ? " workspace-body--chat-mobile" : ""}`}
+              className={`workspace-body${isMobile ? " workspace-body--mobile" : ""}${sidebarCollapsed ? " workspace-body--sidebar-collapsed" : ""}${isKeyboardVisible ? " workspace-body--keyboard-visible" : ""}${aiChat.isOpen ? aiSplit ? " workspace-body--chat-split" : " workspace-body--chat" : ""}${isMobile && aiChat.isOpen ? " workspace-body--chat-mobile" : ""}`}
               style={{
                 "--ai-split-width": `${aiSplitWidth}px`,
                 "--workspace-sidebar-width": sidebarCollapsed
@@ -4491,11 +4485,13 @@ export default function App() {
                     : undefined,
               }}
             >
-              <div
-                className={`sidebar-mobile-backdrop${sidebarCollapsed ? "" : " sidebar-mobile-backdrop--visible"}`}
-                aria-hidden={sidebarCollapsed}
-                onClick={() => handleSetSidebarCollapsed(true)}
-              />
+              {isMobile && (
+                <div
+                  className="mobile-panel-backdrop"
+                  aria-hidden="true"
+                  onClick={() => handleSetSidebarCollapsed(true)}
+                />
+              )}
               <StreamWorkspace
                 streamSelection={streamSelection}
                 selectedStreamDate={selectedStreamDate}
@@ -4505,7 +4501,7 @@ export default function App() {
                 dualStreamNames={dualStreamNames}
                 streamPagesByDate={streamPagesByDate}
                 regularPages={regularPages}
-                streamReloadToken={streamReloadToken}
+                streamReloads={streamReloads}
                 diaryPrivacy={diaryPrivacy}
                 hideEmptyDates={hideEmptyStreamDates}
                 onSidebarWidthChange={(width) => {
@@ -4723,8 +4719,9 @@ export default function App() {
                   }}
                 />
               )}
-              {aiChat.isOpen ? (
+              {isMobile || aiChat.isOpen ? (
                 <AiChatPanel
+                  key={workspace.root_path}
                   isOpen={aiChat.isOpen}
                   isMobile={isMobile}
                   contextSpec={aiChat.contextSpec}

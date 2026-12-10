@@ -16,7 +16,7 @@ export default function StreamView({
   streamNames,
   streamPagesByDate,
   pages,
-  reloadToken,
+  reloads,
   scrollContainerRef,
   onNavigate,
   onError,
@@ -358,7 +358,7 @@ export default function StreamView({
                             dateName={dateName}
                             existingPageId={existingPageId}
                             pages={pages}
-                            reloadToken={reloadToken}
+                            reloadToken={`${reloads.all}:${reloads.byPage.get(existingPageId) ?? 0}`}
                             onNavigate={onNavigate}
                             onError={onError}
                             onRefresh={onRefresh}
@@ -390,7 +390,7 @@ export default function StreamView({
                           dateName={dateName}
                           existingPageId={existingPageId}
                           pages={pages}
-                          reloadToken={reloadToken}
+                          reloadToken={`${reloads.all}:${reloads.byPage.get(existingPageId) ?? 0}`}
                           onNavigate={onNavigate}
                           onError={onError}
                           onRefresh={onRefresh}

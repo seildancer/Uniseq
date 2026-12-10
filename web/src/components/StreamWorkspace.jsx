@@ -12,6 +12,7 @@ import {
   selectionForCalendarDate,
 } from "../utils/streamWorkspace.js";
 import { attachTouchDragListeners, startLongPressTouchDrag } from "../utils/touchDrag.js";
+import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
 const SIDEBAR_MIN_WIDTH_PX = 280;
 const STREAM_DRAG_LONG_PRESS_MS = 260;
@@ -26,7 +27,7 @@ export default function StreamWorkspace({
   dualStreamNames,
   streamPagesByDate,
   regularPages,
-  streamReloadToken,
+  streamReloads,
   diaryPrivacy,
   hideEmptyDates,
   onSidebarWidthChange,
@@ -188,7 +189,7 @@ export default function StreamWorkspace({
         streamNames,
         streamPagesByDate,
         pages: regularPages,
-        reloadToken: streamReloadToken,
+        reloads: streamReloads,
         scrollContainerRef: editorScrollRef,
         onNavigate: onNavigatePage,
         onError,
@@ -411,7 +412,9 @@ export default function StreamWorkspace({
       <aside
         ref={sidebarRef}
         className={`workspace-sidebar${sidebarCollapsed ? " workspace-sidebar--collapsed" : ""}`}
+        inert={isMobile && sidebarCollapsed ? "" : undefined}
       >
+        {isMobile && <MobilePanelGradient />}
         <div className="workspace-sidebar-surface">
           {sidebarChrome}
           <div className="sidebar-content">

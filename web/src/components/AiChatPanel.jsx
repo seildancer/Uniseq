@@ -11,6 +11,7 @@ import breaks from "remark-breaks";
 import gfm from "remark-gfm";
 import { aiChatScopeLabel, sameAiChatContext } from "../utils/aiChat.js";
 import "./AiChatPanel.css";
+import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
 const markdownPlugins = [gfm, breaks];
 const markdownComponents = {
@@ -345,7 +346,7 @@ export default function AiChatPanel({
   const dialogRef = useRef(null);
   const transcriptRef = useRef(null);
   const textareaRef = useRef(null);
-  const previousFocusRef = useRef(document.activeElement);
+  const desktopPreviousFocusRef = useRef(document.activeElement);
   const followRef = useRef(true);
   const headingRef = useRef(null);
   const previousActionRef = useRef(null);
@@ -461,12 +462,13 @@ export default function AiChatPanel({
     }
   }, [view]);
   useEffect(() => {
-    const previous = previousFocusRef.current;
+    if (!isOpen) return;
+    const previous = isMobile ? document.activeElement : desktopPreviousFocusRef.current;
     const panel = dialogRef.current;
     if (!panel?.contains(document.activeElement)) {
       const target =
         !isMobile && apiKey && !loadingSession ? textareaRef.current : panel;
-      target?.focus();
+      target?.focus({ preventScroll: true });
     }
     return () => {
       if (
@@ -474,10 +476,11 @@ export default function AiChatPanel({
         (panel?.contains(document.activeElement) ||
           document.activeElement === document.body)
       )
-        previous.focus();
+        previous.focus({ preventScroll: true });
     };
-  }, []);
+  }, [isOpen]);
   useEffect(() => {
+    if (!isOpen) return;
     function keyDown(event) {
       if (!isMobile && !dialogRef.current?.contains(event.target)) return;
       if (event.key === "Escape") {
@@ -489,11 +492,21 @@ export default function AiChatPanel({
     }
     document.addEventListener("keydown", keyDown, true);
     return () => document.removeEventListener("keydown", keyDown, true);
-  }, [view, onClose, isMobile]);
+  }, [isOpen, view, onClose, isMobile]);
 
-  if (!isOpen) return null;
   return (
-    <div className="ai-chat-dock">
+    <div
+      className="ai-chat-dock"
+      inert={isOpen ? undefined : ""}
+      onTransitionEnd={(event) => {
+        if (isOpen || event.target !== event.currentTarget || event.propertyName !== "transform") return;
+        previousActionRef.current = null;
+        setView("chat");
+        setDeleteTarget(null);
+        setSavedNote("");
+      }}
+    >
+      {isMobile && <MobilePanelGradient />}
       <aside
         id="ai-chat-panel"
         className="ai-chat-dialog"

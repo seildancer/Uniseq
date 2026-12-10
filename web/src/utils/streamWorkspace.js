@@ -106,25 +106,19 @@ export function selectionForPageId(pageId, location = null) {
   return { kind: "page", pageId };
 }
 
-export function shouldBumpStreamReloadToken(event, hasActiveStreamSelection) {
-  if (!hasActiveStreamSelection || !event || typeof event !== "object") {
-    return false;
-  }
+export const EMPTY_STREAM_RELOADS = { all: 0, byPage: new Map() };
 
-  if (event.type === "workspace_reloaded") {
-    return true;
-  }
+export function updateStreamReloads(current, { reloaded, changedPageIds, removedPageIds }) {
+  if (reloaded) return { all: current.all + 1, byPage: new Map() };
 
-  if (event.type === "pages_changed") {
-    return Array.isArray(event.page_ids)
-      && event.page_ids.some((pageId) => typeof pageId === "string" && pageId.startsWith("stream:"));
-  }
+  const changedStreams = [...changedPageIds].filter((pageId) => pageId.startsWith("stream:"));
+  const removedStreams = [...removedPageIds].filter((pageId) => current.byPage.has(pageId));
+  if (changedStreams.length === 0 && removedStreams.length === 0) return current;
 
-  if (event.type === "page_removed") {
-    return typeof event.page_id === "string" && event.page_id.startsWith("stream:");
-  }
-
-  return false;
+  const byPage = new Map(current.byPage);
+  for (const pageId of changedStreams) byPage.set(pageId, (byPage.get(pageId) ?? 0) + 1);
+  for (const pageId of removedStreams) byPage.delete(pageId);
+  return { all: current.all, byPage };
 }
 
 export function hasExtraStreams(streamNamesForDate) {

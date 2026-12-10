@@ -879,31 +879,60 @@
   box-shadow: inset 2px 0 var(--accent);
 }
 
-.workspace-body.workspace-body--chat-mobile {
-  position: relative;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.workspace-body--chat-mobile > :not(.ai-chat-dock) {
-  visibility: hidden;
-}
-
-.workspace-body--chat-mobile > .ai-chat-dock {
+.workspace-body--mobile > .ai-chat-dock {
+  --mobile-panel-gradient-surface: var(--ai-chat-surface);
+  --mobile-panel-gradient-direction: to left;
+  --mobile-panel-shade: color-mix(in srgb, var(--ai-chat-surface) 93%, var(--tag));
+  --mobile-panel-gradient-closed-scale: 1.24;
   position: absolute;
   grid-area: auto;
   inset: 0;
   z-index: 110;
+  transform: translate3d(24%, 0, 0);
+  visibility: hidden;
+  will-change: transform;
+  transition:
+    transform var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing),
+    visibility 0s var(--workspace-sidebar-motion-duration);
 }
 
-.workspace-body--chat-mobile .ai-chat-dialog {
+.workspace-body--mobile > .ai-chat-dock > .mobile-panel-gradient {
+  right: 0;
+  transform-origin: right center;
+}
+
+.workspace-body--mobile.workspace-body--chat-mobile > .ai-chat-dock {
+  transform: translate3d(0, 0, 0);
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.workspace-body--mobile > .ai-chat-dock[inert] {
+  pointer-events: none;
+}
+
+.workspace-body--mobile.workspace-body--chat-mobile > .editor-panel {
+  transition: visibility 0s var(--workspace-sidebar-motion-duration);
+}
+
+.workspace-body--mobile[data-panel-swipe="chat"] > :is(.ai-chat-dock, .editor-panel) {
+  visibility: visible;
+  transition: none;
+}
+
+.workspace-body--mobile :is(.ai-compose-area, .ai-transcript, .ai-connection, .ai-history, .ai-save-form, .ai-save-preview) {
+  touch-action: pan-y pinch-zoom;
+}
+
+.workspace-body--mobile .ai-chat-dialog {
   width: 100%;
   padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-.workspace-body--chat-mobile .ai-chat-window-row {
+.workspace-body--mobile .ai-chat-window-row {
   flex-basis: calc(var(--workspace-corner-height) + env(safe-area-inset-top, 0px));
+  background: transparent;
 }
 
 @media (max-width: 820px), (pointer: coarse) {

@@ -5,6 +5,8 @@
   --active-block-bg: color-mix(in srgb, var(--ink) 4%, transparent);
   --panel: #f5f5f2;
   --panel-strong: #f5f5f2;
+  --mobile-panel-dim: color-mix(in srgb, var(--panel) 91%, transparent);
+  --mobile-panel-shade: color-mix(in srgb, var(--muted) 16%, transparent);
   --ink: #111111;
   --muted: #5f5f5a;
   --line: #ddddd5;
@@ -28,6 +30,8 @@
   --active-block-bg: var(--ai-chat-surface);
   --panel: #252b2d;
   --panel-strong: #252b2d;
+  --mobile-panel-dim: color-mix(in srgb, var(--bg) 93%, transparent);
+  --mobile-panel-shade: color-mix(in srgb, var(--bg) 72%, black);
   --ink: #e9ece7;
   --muted: #a5ada9;
   --line: #3b4446;
@@ -1300,10 +1304,6 @@ h2 {
     padding-left: var(--mobile-toolbar-side-padding);
     padding-top: var(--mobile-toolbar-top-inset);
   }
-}
-
-.sidebar-mobile-backdrop {
-  display: none;
 }
 
 .sidebar-section-scroll::-webkit-scrollbar,
@@ -3449,70 +3449,183 @@ code {
     padding: 0;
     height: var(--mobile-visible-height);
   }
+}
 
-  .workspace-body {
-    display: flex;
-    flex-direction: column;
-    position: relative;
-    height: 100%;
-    min-height: 100%;
-    overflow: hidden;
+.workspace-body--mobile {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  touch-action: pan-y pinch-zoom;
+  transition: none;
+}
+
+.workspace-body--mobile :is(.workspace-sidebar-surface, .sidebar-section-scroll, .editor-panel-scroll, .cm-scroller),
+.workspace-layout:has(.workspace-body--mobile) > .workspace-corner-controls {
+  touch-action: pan-y pinch-zoom;
+}
+
+.workspace-body--mobile > .workspace-resizer {
+  display: none;
+}
+
+.workspace-body--mobile > .workspace-sidebar {
+  --mobile-panel-gradient-surface: var(--panel);
+  --mobile-panel-gradient-direction: to right;
+  --mobile-panel-shade: transparent;
+  --mobile-panel-gradient-closed-scale: 1.216; /* 90vw sidebar travels 24% of its width */
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: min(90vw, 100%);
+  z-index: 100;
+  background: transparent;
+  overflow: visible;
+  border-right: 0;
+  border-bottom: 0;
+  transform: translate3d(-24%, 0, 0);
+  visibility: hidden;
+  will-change: transform;
+  transition:
+    transform var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing),
+    visibility 0s var(--workspace-sidebar-motion-duration);
+}
+
+.workspace-body--mobile > .workspace-sidebar--collapsed {
+  pointer-events: none;
+}
+
+.workspace-body--mobile > .workspace-sidebar:not(.workspace-sidebar--collapsed) {
+  transform: translate3d(0, 0, 0);
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.workspace-body--mobile[data-panel-swipe="sidebar"] > .workspace-sidebar {
+  visibility: visible;
+  transition: none;
+}
+
+.workspace-body--mobile :is(.workspace-sidebar-surface, .ai-chat-dialog) {
+  position: relative;
+  background: transparent;
+  opacity: 0;
+  filter: blur(5px);
+  transition: opacity var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing),
+    filter var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
+}
+
+.workspace-body--mobile .sidebar-section .section-heading,
+.workspace-body--mobile .workspace-sidebar-chrome {
+  background: transparent;
+}
+
+.workspace-body--mobile > .workspace-sidebar:not(.workspace-sidebar--collapsed) .workspace-sidebar-surface,
+.workspace-body--mobile.workspace-body--chat-mobile .ai-chat-dialog {
+  opacity: 1;
+  filter: none;
+}
+
+.workspace-body--mobile[data-panel-swipe="sidebar"] .workspace-sidebar-surface,
+.workspace-body--mobile[data-panel-swipe="chat"] .ai-chat-dialog {
+  transition: none;
+}
+
+.workspace-body--mobile .mobile-panel-gradient {
+  position: absolute;
+  inset-block: 0;
+  width: 100vw;
+  background: linear-gradient(
+    var(--mobile-panel-gradient-direction),
+    var(--mobile-panel-gradient-surface),
+    var(--mobile-panel-gradient-surface) 7%,
+    color-mix(in srgb, var(--mobile-panel-gradient-surface) 82%, transparent) 34%,
+    color-mix(in srgb, var(--mobile-panel-gradient-surface) 52%, transparent) 70%,
+    transparent
+  );
+  transform: scaleX(var(--mobile-panel-gradient-closed-scale));
+  opacity: 0;
+  will-change: transform, opacity;
+  pointer-events: none;
+  transition:
+    transform var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing),
+    opacity var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
+}
+
+.workspace-body--mobile .mobile-panel-gradient-depth {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    var(--mobile-panel-gradient-direction),
+    transparent 22%,
+    color-mix(in srgb, var(--mobile-panel-shade) 12%, transparent) 41%,
+    color-mix(in srgb, var(--mobile-panel-shade) 64%, transparent) 74%,
+    var(--mobile-panel-shade)
+  );
+  opacity: 0;
+  will-change: opacity;
+  transition: opacity var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
+}
+
+.workspace-body--mobile > .workspace-sidebar > .mobile-panel-gradient {
+  left: 0;
+  transform-origin: left center;
+}
+
+.workspace-body--mobile > .workspace-sidebar:not(.workspace-sidebar--collapsed) > .mobile-panel-gradient,
+.workspace-body--mobile.workspace-body--chat-mobile > .ai-chat-dock > .mobile-panel-gradient {
+  transform: scaleX(1);
+  opacity: 1;
+}
+
+.workspace-body--mobile > .workspace-sidebar:not(.workspace-sidebar--collapsed) .mobile-panel-gradient-depth,
+.workspace-body--mobile.workspace-body--chat-mobile > .ai-chat-dock .mobile-panel-gradient-depth {
+  opacity: 1;
+}
+
+.workspace-body--mobile > .mobile-panel-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 99;
+  background: var(--mobile-panel-dim);
+  backdrop-filter: blur(7px);
+  opacity: 0;
+  will-change: opacity;
+  pointer-events: none;
+  transition: opacity var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
+}
+
+/* Fade the dimming and the blur together so the editor comes through on the right. */
+.workspace-body--mobile:not(.workspace-body--chat-mobile, [data-panel-swipe="chat"]) > .mobile-panel-backdrop {
+  mask-image: linear-gradient(to right, black 38%, rgb(0 0 0 / 88%) 66%, transparent);
+}
+
+.workspace-body--mobile:not(.workspace-body--sidebar-collapsed) > .mobile-panel-backdrop,
+.workspace-body--mobile.workspace-body--chat-mobile > .mobile-panel-backdrop {
+  opacity: 1;
+}
+
+.workspace-body--mobile:not(.workspace-body--sidebar-collapsed):not(.workspace-body--chat-mobile) > .mobile-panel-backdrop {
+  pointer-events: auto;
+}
+
+.workspace-body--mobile > .editor-panel {
+  flex: 1;
+}
+
+.workspace-body--mobile[data-panel-swipe] > .mobile-panel-backdrop,
+.workspace-body--mobile[data-panel-swipe="sidebar"] > .workspace-sidebar :is(.mobile-panel-gradient, .mobile-panel-gradient-depth),
+.workspace-body--mobile[data-panel-swipe="chat"] > .ai-chat-dock :is(.mobile-panel-gradient, .mobile-panel-gradient-depth) {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-body--mobile {
+    --workspace-sidebar-motion-duration: 1ms;
   }
+}
 
-  .workspace-resizer {
-    display: none;
-  }
-
-  .workspace-sidebar {
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 90vw;
-    z-index: 100;
-    background: transparent;
-    overflow: visible;
-    border-right: 0;
-    border-bottom: 0;
-  }
-
-  .workspace-sidebar-surface {
-    transform: translate3d(calc(-100% - 16px), 0, 0);
-    transition:
-      transform var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing),
-      box-shadow 0.18s ease;
-    will-change: transform;
-  }
-
-  .workspace-sidebar:not(.workspace-sidebar--collapsed) {
-    pointer-events: auto;
-  }
-
-  .workspace-sidebar:not(.workspace-sidebar--collapsed) .workspace-sidebar-surface {
-    transform: translate3d(0, 0, 0);
-    box-shadow: 8px 0 32px rgba(0, 0, 0, 0.2);
-  }
-
-  .workspace-sidebar--collapsed {
-    pointer-events: none;
-  }
-
-  .sidebar-mobile-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 99;
-    background: rgba(0, 0, 0, 0.35);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.22s ease;
-  }
-
-  .sidebar-mobile-backdrop--visible {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
+@media (max-width: 720px) {
   .workspace-stats {
     grid-template-columns: 1fr 1fr;
   }
@@ -3521,12 +3634,6 @@ code {
     padding: 18px;
     flex: 1;
     min-height: 0;
-    transition: transform var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
-    will-change: transform;
-  }
-
-  .workspace-body:not(.workspace-body--sidebar-collapsed) .editor-panel {
-    transform: translate3d(18px, 0, 0);
   }
 
   .editor-panel-chrome {

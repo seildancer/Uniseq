@@ -38,3 +38,20 @@ export function coerceSyncProgress(value) {
     detail: typeof value.detail === "string" && value.detail ? value.detail : null,
   };
 }
+
+export function createSyncProgressStore() {
+  let progress = null;
+  const listeners = new Set();
+  return {
+    getSnapshot: () => progress,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    set(next) {
+      if (progress === next) return;
+      progress = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}

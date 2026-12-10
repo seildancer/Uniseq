@@ -9,7 +9,8 @@ import {
   readSelectedStreamDate,
   selectionForCalendarDate,
   selectionForPageId,
-  shouldBumpStreamReloadToken,
+  EMPTY_STREAM_RELOADS,
+  updateStreamReloads,
   streamPageExists,
   streamPageId,
 } from "./streamWorkspace.js";
@@ -121,25 +122,24 @@ test("primary streams display journals before diary while preserving diary seman
   assert.equal(isDiaryStream("journals"), false);
 });
 
-test("shouldBumpStreamReloadToken only reacts to stream-affecting events while stream UI is active", () => {
-  assert.equal(
-    shouldBumpStreamReloadToken({ type: "workspace_reloaded" }, true),
-    true,
-  );
-  assert.equal(
-    shouldBumpStreamReloadToken({ type: "pages_changed", page_ids: ["pages:A", "stream:diary/2026_05_14"] }, true),
-    true,
-  );
-  assert.equal(
-    shouldBumpStreamReloadToken({ type: "pages_changed", page_ids: ["pages:A"] }, true),
-    false,
-  );
-  assert.equal(
-    shouldBumpStreamReloadToken({ type: "page_removed", page_id: "stream:diary/2026_05_14" }, true),
-    true,
-  );
-  assert.equal(
-    shouldBumpStreamReloadToken({ type: "page_removed", page_id: "stream:diary/2026_05_14" }, false),
-    false,
-  );
+test("a sync batch invalidates only the stream pages it changed", () => {
+  const diary = "stream:diary/2026_05_14";
+  const journal = "stream:journals/2026_05_14";
+  const first = updateStreamReloads(EMPTY_STREAM_RELOADS, {
+    changedPageIds: new Set(["pages:A", diary]),
+    removedPageIds: new Set(),
+  });
+  assert.equal(first.all, 0);
+  assert.deepEqual([...first.byPage], [[diary, 1]]);
+
+  const next = updateStreamReloads(first, {
+    changedPageIds: new Set([journal]),
+    removedPageIds: new Set([diary]),
+  });
+  assert.deepEqual([...next.byPage], [[journal, 1]]);
+  assert.equal(updateStreamReloads(next, {
+    changedPageIds: new Set(["pages:B"]),
+    removedPageIds: new Set(),
+  }), next);
+  assert.deepEqual(updateStreamReloads(next, { reloaded: true }), { all: 1, byPage: new Map() });
 });

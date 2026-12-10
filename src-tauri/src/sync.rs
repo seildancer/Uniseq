@@ -231,6 +231,22 @@ pub struct SyncProgress {
     pub detail: Option<String>,
 }
 
+pub(crate) fn emit_sync_progress(app: &AppHandle) -> impl FnMut(SyncProgress) + '_ {
+    let mut last_sent: Option<Instant> = None;
+    let mut count_shown = false;
+    move |progress| {
+        // Per-file callbacks can arrive in bursts, including when there is nothing to transfer.
+        let starts_count = progress.show_count && !count_shown;
+        let sampled = last_sent.is_none_or(|last| last.elapsed() >= Duration::from_millis(120));
+        if !sampled && !starts_count && progress.phase != SyncProgressPhase::Finalizing {
+            return;
+        }
+        last_sent = Some(Instant::now());
+        count_shown |= progress.show_count;
+        let _ = app.emit(super::SYNC_PROGRESS_EVENT, &progress);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SyncConflictDetail {
     pub path: String,
@@ -2482,9 +2498,7 @@ pub fn run_sync_loop(
         let Ok(_guard) = sync_lock.try_lock() else {
             return None;
         };
-        let result = do_background_sync(&root, &app, &cancelled, scope, |progress| {
-            let _ = app.emit(super::SYNC_PROGRESS_EVENT, &progress);
-        });
+        let result = do_background_sync(&root, &app, &cancelled, scope, emit_sync_progress(&app));
         if cancelled.load(Ordering::Acquire) {
             return Some((false, false));
         }
@@ -3179,6 +3193,7 @@ mod tests {
                             Err(error) => panic!("test server did not receive a request: {error}"),
                         }
                     };
+                    stream.set_nonblocking(false).unwrap();
                     stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                     let mut reader = BufReader::new(&mut stream);
                     let mut line = String::new();

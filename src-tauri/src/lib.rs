@@ -2003,18 +2003,15 @@ fn finish_remote_workspace_open(
     root_path: &Path,
     config: &sync::SyncConfig,
 ) -> CommandResult<WorkspaceOpenDto> {
-    let progress = |progress| {
-        let _ = app.emit(SYNC_PROGRESS_EVENT, &progress);
-    };
     let provider = sync_provider_for_config(root_path, config)?;
-    match sync::initial_pull_with_progress(root_path, &provider, progress) {
+    match sync::initial_pull_with_progress(root_path, &provider, sync::emit_sync_progress(app)) {
         Err(error) if error.auth_expired => {
             let secrets = sync::read_sync_auth_secrets(root_path).map_err(ErrorDto::from)?;
             let refreshed = sync::refresh_supabase_auth(&config.sync_root_url, &secrets)
                 .map_err(ErrorDto::from)?;
             sync::write_sync_auth_secrets(root_path, &refreshed).map_err(ErrorDto::from)?;
             let provider = sync_provider_for_config(root_path, config)?;
-            sync::initial_pull_with_progress(root_path, &provider, progress)
+            sync::initial_pull_with_progress(root_path, &provider, sync::emit_sync_progress(app))
                 .map_err(ErrorDto::from)?;
         }
         result => {
@@ -2194,7 +2191,7 @@ async fn sync_now(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
         .map_err(|error| ErrorDto::sync(format!("sync task failed: {error}")))?
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn register_sync_editor(
     state: State<'_, AppState>,
     root: String,
@@ -2282,20 +2279,13 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
         }
     };
     eprintln!("[uniseq-debug] sync_now acquired_lock");
-    let result = sync::sync_open_workspace(&workspace_root, &provider, &app, None, |progress| {
-        eprintln!(
-            "[uniseq-debug] sync_progress emit operation={:?} phase={:?} current={} total={} path={:?} detail={:?}",
-            progress.operation,
-            progress.phase,
-            progress.current,
-            progress.total,
-            progress.path,
-            progress.detail
-        );
-        if let Err(error) = app.emit(SYNC_PROGRESS_EVENT, &progress) {
-            eprintln!("[uniseq-debug] sync_progress emit_error={error}");
-        }
-    });
+    let result = sync::sync_open_workspace(
+        &workspace_root,
+        &provider,
+        &app,
+        None,
+        sync::emit_sync_progress(&app),
+    );
     let summary = match result {
         Err(ref e) if e.auth_expired => {
             let secrets = sync::read_sync_auth_secrets(&workspace_root).map_err(ErrorDto::from)?;
@@ -2308,20 +2298,7 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
                 &new_provider,
                 &app,
                 None,
-                |progress| {
-                    eprintln!(
-                        "[uniseq-debug] sync_progress emit_after_refresh operation={:?} phase={:?} current={} total={} path={:?} detail={:?}",
-                        progress.operation,
-                        progress.phase,
-                        progress.current,
-                        progress.total,
-                        progress.path,
-                        progress.detail
-                    );
-                    if let Err(error) = app.emit(SYNC_PROGRESS_EVENT, &progress) {
-                        eprintln!("[uniseq-debug] sync_progress emit_after_refresh_error={error}");
-                    }
-                },
+                sync::emit_sync_progress(&app),
             );
             match refreshed {
                 Err(error) if error.remote_missing => {
@@ -2372,16 +2349,24 @@ fn sync_now_blocking(app: AppHandle) -> CommandResult<sync::SyncRunSummary> {
 }
 
 #[tauri::command]
-fn open_ai_chat_session(
-    state: State<'_, AppState>,
+async fn open_ai_chat_session(
+    app: AppHandle,
+    root: String,
     context_spec: AiChatContextSpecDto,
     private_mode: bool,
 ) -> CommandResult<AiChatSessionOpenDto> {
-    state
-        .controller
-        .lock()
-        .unwrap()
-        .open_ai_chat_session(context_spec, private_mode)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut controller = state.controller.lock().unwrap();
+        if workspace_path_to_string(&controller.session()?.workspace_root()) != root {
+            return Err(ErrorDto::no_workspace_open());
+        }
+        controller.open_ai_chat_session(context_spec, private_mode)
+    })
+    .await
+    .map_err(|error| {
+        ErrorDto::ai_chat_request(format!("Could not prepare chat context: {error}"))
+    })?
 }
 
 #[tauri::command]
@@ -2735,7 +2720,7 @@ fn resolve_sync_conflict(
         .resolve_sync_conflict(path, resolution)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn all_pages(state: State<'_, AppState>) -> CommandResult<Vec<PageSummaryDto>> {
     state.controller.lock().unwrap().all_pages()
 }
@@ -2745,12 +2730,12 @@ fn find_empty_pages(state: State<'_, AppState>) -> CommandResult<Vec<PageSummary
     state.controller.lock().unwrap().find_empty_pages()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn all_streams(state: State<'_, AppState>) -> CommandResult<Vec<String>> {
     state.controller.lock().unwrap().all_streams()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn page_order(state: State<'_, AppState>, app: AppHandle) -> CommandResult<PageOrderDto> {
     state.controller.lock().unwrap().page_order(&app)
 }
@@ -2765,12 +2750,12 @@ fn page_detail(state: State<'_, AppState>, page_id: String) -> CommandResult<Pag
     state.controller.lock().unwrap().page_detail(page_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn page_content(state: State<'_, AppState>, page_id: String) -> CommandResult<PageContentDto> {
     state.controller.lock().unwrap().page_content(page_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn scratchpad_content(
     state: State<'_, AppState>,
     root: String,
@@ -3021,7 +3006,7 @@ fn page_outgoing_refs(
     state.controller.lock().unwrap().page_outgoing_refs(page_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn page_linked_refs(
     state: State<'_, AppState>,
     page_id: String,
@@ -3047,9 +3032,16 @@ fn write_block_markdown(
     controller.write_block_markdown(handle, replacement_markdown)
 }
 
-#[tauri::command]
-fn drain_workspace_events(state: State<'_, AppState>) -> CommandResult<Vec<WorkspaceEventDto>> {
-    state.controller.lock().unwrap().drain_workspace_events()
+#[tauri::command(async)]
+fn drain_workspace_events(
+    state: State<'_, AppState>,
+    root: String,
+) -> CommandResult<Vec<WorkspaceEventDto>> {
+    let controller = state.controller.lock().unwrap();
+    if workspace_path_to_string(&controller.session()?.workspace_root()) != root {
+        return Ok(Vec::new());
+    }
+    controller.drain_workspace_events()
 }
 
 #[tauri::command]
