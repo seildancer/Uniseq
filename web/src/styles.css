@@ -1771,7 +1771,9 @@ h2 {
 }
 
 @keyframes diary-pin-leave {
-  to { opacity: 0; }
+  to {
+    opacity: 0;
+  }
 }
 
 .diary-pin-control--sidebar .diary-pin-form {
@@ -1971,7 +1973,7 @@ h2 {
 .scratchpad-resizer {
   position: relative;
   display: grid;
-  flex: 0 0 24px;
+  flex: 0 0 4px;
   place-items: end center;
   cursor: row-resize;
   touch-action: none;
@@ -2575,11 +2577,11 @@ h2 {
   min-height: max(180px, 40cqh);
 }
 
-.editor-page-body > .markdown-editor {
+.editor-page-body>.markdown-editor {
   flex: 1;
 }
 
-.editor-page-body > .markdown-editor .cm-content {
+.editor-page-body>.markdown-editor .cm-content {
   min-height: 100%;
 }
 
@@ -2607,7 +2609,7 @@ h2 {
   overflow: hidden;
 }
 
-.editor-breadcrumb-item:last-child > span:last-child {
+.editor-breadcrumb-item:last-child>span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3122,10 +3124,8 @@ code {
   padding: 0 6px;
 }
 
-.markdown-editor .cm-editor :is(
-  .cm-header-1, .cm-header-2, .cm-header-3, .cm-header-4, .cm-header-5, .cm-header-6,
-  .cm-strong, .cm-emphasis
-) {
+.markdown-editor .cm-editor :is(.cm-header-1, .cm-header-2, .cm-header-3, .cm-header-4, .cm-header-5, .cm-header-6,
+  .cm-strong, .cm-emphasis) {
   color: inherit;
 }
 
@@ -3236,7 +3236,7 @@ code {
   background: radial-gradient(circle, currentColor 0.1em, transparent 0.13em);
 }
 
-.markdown-editor .cm-editor .markdown-list-marker > .cm-formatting-block {
+.markdown-editor .cm-editor .markdown-list-marker>.cm-formatting-block {
   font: inherit;
   opacity: 1;
   transition: none;
@@ -3809,6 +3809,7 @@ code {
 }
 
 @media (max-width: 720px) {
+
   .sync-summary,
   .sync-diff-grid {
     grid-template-columns: 1fr;
@@ -3913,8 +3914,7 @@ code {
     --workspace-corner-button: 38px;
   }
 
-  .workspace-layout:has(> .workspace-corner-controls--native) .editor-panel-chrome
-    :is(.window-control-button--toggle, .window-control-button--sync-retry, [aria-label="Go forward"], [aria-label="Go back"]) {
+  .workspace-layout:has(> .workspace-corner-controls--native) .editor-panel-chrome :is(.window-control-button--toggle, .window-control-button--sync-retry, [aria-label="Go forward"], [aria-label="Go back"]) {
     display: none;
   }
 }
