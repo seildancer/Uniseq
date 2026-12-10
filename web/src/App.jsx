@@ -94,6 +94,8 @@ const DRAG_MOVE_SLOP_PX = 8;
 const AUTO_EXPAND_ON_HOVER_MS = 600;
 const SIDEBAR_WIDTH_STORAGE_KEY = "workspaceSidebarWidth";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "workspaceSidebarCollapsed";
+const HIDE_EMPTY_STREAM_DATES_STORAGE_KEY = "hideEmptyStreamDates";
+const EXPANDED_PAGE_IDS_STORAGE_KEY_PREFIX = "expandedPageIds:";
 const AI_CHAT_MODEL_STORAGE_KEY = "aiChatOpenAiModel";
 const SIDEBAR_MIN_WIDTH_PX = 280;
 const SIDEBAR_COLLAPSED_WIDTH_PX = 52;
@@ -104,6 +106,21 @@ const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL ?? "";
 const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? "";
 
 const appWindow = getCurrentWindow();
+
+function readExpandedPageIds(rootPath) {
+  if (!rootPath) return {};
+
+  try {
+    const stored = JSON.parse(localStorage.getItem(`${EXPANDED_PAGE_IDS_STORAGE_KEY_PREFIX}${rootPath}`));
+    if (Array.isArray(stored)) {
+      const pageIds = stored.filter((pageId) => typeof pageId === "string");
+      return Object.fromEntries(pageIds.map((pageId) => [pageId, true]));
+    }
+  } catch {
+    // Ignore unavailable or malformed local settings.
+  }
+  return {};
+}
 
 function defaultStreamSelection() {
   return { kind: "stream_dual", dateName: todayDateName() };
@@ -861,7 +878,9 @@ export default function App() {
   const [streamNames, setStreamNames] = useState([]);
   const [streamOrder, setStreamOrder] = useState([]);
   const diaryPrivacy = useDiaryPrivacy(workspace);
-  const [hideEmptyStreamDates, setHideEmptyStreamDates] = useState(false);
+  const [hideEmptyStreamDates, setHideEmptyStreamDates] = useState(
+    () => localStorage.getItem(HIDE_EMPTY_STREAM_DATES_STORAGE_KEY) === "true",
+  );
   const [selectionHistoryState, setSelectionHistoryState] = useState(() => ({
     entries: [defaultStreamSelection()],
     index: 0,
@@ -1860,9 +1879,14 @@ export default function App() {
     }
   }
 
+  function setActiveWorkspace(nextWorkspace) {
+    setWorkspace(nextWorkspace);
+    setExpandedPageIds(readExpandedPageIds(nextWorkspace?.root_path));
+  }
+
   async function openWorkspaceRoot(rootPath, { showStartupSyncStatus = false } = {}) {
     const openedWorkspace = await invoke("open_workspace", { rootPath });
-    setWorkspace(openedWorkspace);
+    setActiveWorkspace(openedWorkspace);
     resetSelectionHistory(defaultStreamSelection());
     setLastStreamDate(todayDateName());
     setStreamReloadToken(0);
@@ -1897,7 +1921,7 @@ export default function App() {
 
     try {
       const openedWorkspace = await invoke("open_or_create_default_workspace");
-      setWorkspace(openedWorkspace);
+      setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
       setStreamReloadToken(0);
@@ -1924,7 +1948,7 @@ export default function App() {
     setActionError(null);
     try {
       const openedWorkspace = await invoke("open_icloud_workspace", { folderName: name });
-      setWorkspace(openedWorkspace);
+      setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
       setStreamReloadToken(0);
@@ -2026,7 +2050,7 @@ export default function App() {
         parentPath: createState.parentPath,
         folderName: createState.folderName,
       });
-      setWorkspace(openedWorkspace);
+      setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
       setStreamReloadToken(0);
@@ -2080,7 +2104,7 @@ export default function App() {
         supabasePublishableKey: remoteState.provider === "uniseq" ? SUPABASE_PUBLISHABLE_KEY : null,
         localRootPath,
       });
-      setWorkspace(openedWorkspace);
+      setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
       setStreamReloadToken(0);
@@ -2252,7 +2276,7 @@ export default function App() {
     aiChatOpenSeqRef.current += 1;
     handleCloseAiChat();
     await invoke("close_workspace");
-    setWorkspace(null);
+    setActiveWorkspace(null);
     setPages([]);
     setPageOrderByParent({});
     setStreamNames([]);
@@ -2268,7 +2292,6 @@ export default function App() {
     setSyncConflictDetail(null);
     setStartupError(null);
     setActionError(null);
-    setExpandedPageIds({});
     setDragState(null);
     setModal(null);
     setMode("onboarding");
@@ -3816,6 +3839,24 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed ? "true" : "false");
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    localStorage.setItem(HIDE_EMPTY_STREAM_DATES_STORAGE_KEY, String(hideEmptyStreamDates));
+  }, [hideEmptyStreamDates]);
+
+  useEffect(() => {
+    if (!workspace?.root_path) return;
+
+    const expandedIds = Object.keys(expandedPageIds).filter((pageId) => expandedPageIds[pageId]);
+    try {
+      localStorage.setItem(
+        `${EXPANDED_PAGE_IDS_STORAGE_KEY_PREFIX}${workspace.root_path}`,
+        JSON.stringify(expandedIds),
+      );
+    } catch {
+      // Keep the tree interactive when local storage is unavailable.
+    }
+  }, [expandedPageIds, workspace?.root_path]);
 
   useEffect(() => {
     function handleClickOutside(event) {
