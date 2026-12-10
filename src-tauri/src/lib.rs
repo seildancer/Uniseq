@@ -27,6 +27,8 @@ mod sync_editor;
 
 const LAST_WORKSPACE_FILE_NAME: &str = "last-workspace.txt";
 const PAGE_ORDER_FILE_NAME: &str = "page-order.json";
+const SCRATCHPAD_PATH: &str = "uniseq/scratchpad.md";
+const SCRATCHPAD_EDITOR_ID: &str = "scratchpad";
 const OLD_PAGE_ORDER_STORE_FILE_NAME: &str = "workspace-page-order.json";
 const ROOT_PARENT_ORDER_KEY: &str = "__root__";
 const SYNC_PROGRESS_EVENT: &str = "sync-progress";
@@ -2104,12 +2106,16 @@ fn register_sync_editor(
     if workspace_path_to_string(&session.workspace_root()) != root {
         return Err(ErrorDto::no_workspace_open());
     }
-    let parsed_page_id =
-        parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
-    let revision = match session.page_summary(&parsed_page_id) {
-        Ok(page) => Some(FileFingerprintDto::from(page.revision)),
-        Err(CoreError::MissingPage) => None,
-        Err(error) => return Err(error.into()),
+    let revision = if page_id == SCRATCHPAD_EDITOR_ID {
+        read_scratchpad(&session.workspace_root())?.map(|content| content.revision)
+    } else {
+        let parsed_page_id =
+            parse_page_id_input(&page_id).map_err(|_| ErrorDto::invalid_page_id(&page_id))?;
+        match session.page_summary(&parsed_page_id) {
+            Ok(page) => Some(FileFingerprintDto::from(page.revision)),
+            Err(CoreError::MissingPage) => None,
+            Err(error) => return Err(error.into()),
+        }
     };
     state
         .sync_editors
@@ -2665,6 +2671,43 @@ fn page_content(state: State<'_, AppState>, page_id: String) -> CommandResult<Pa
 }
 
 #[tauri::command]
+fn scratchpad_content(
+    state: State<'_, AppState>,
+    root: String,
+) -> CommandResult<Option<ScratchpadContent>> {
+    let controller = state.controller.lock().unwrap();
+    let workspace_root = controller.session()?.workspace_root();
+    if workspace_path_to_string(&workspace_root) != root {
+        return Err(ErrorDto::no_workspace_open());
+    }
+    read_scratchpad(&workspace_root)
+}
+
+#[tauri::command]
+fn write_scratchpad_content(
+    state: State<'_, AppState>,
+    root: String,
+    text: String,
+    expected_revision: Option<FileFingerprintInputDto>,
+) -> CommandResult<ScratchpadContent> {
+    let controller = state.controller.lock().unwrap();
+    let workspace_root = controller.session()?.workspace_root();
+    if workspace_path_to_string(&workspace_root) != root {
+        return Err(ErrorDto::no_workspace_open());
+    }
+    let saved = write_scratchpad(
+        &workspace_root,
+        text,
+        expected_revision.map(FileFingerprint::from),
+    )?;
+    controller.notify_sync_write(
+        vec![PathBuf::from(SCRATCHPAD_PATH)],
+        sync::LocalWriteKind::EditorSave,
+    );
+    Ok(saved)
+}
+
+#[tauri::command]
 async fn markdown_block_spans(text: String) -> CommandResult<Vec<SourceSpanDto>> {
     Ok(editor_block_spans(&text).map_err(ErrorDto::from)?
         .into_iter()
@@ -3140,6 +3183,8 @@ pub fn run() {
             page_summary,
             page_detail,
             page_content,
+            scratchpad_content,
+            write_scratchpad_content,
             markdown_block_spans,
             search_pages,
             write_page_content,
@@ -3750,6 +3795,45 @@ fn days_since_date_name(date_name: &str) -> Option<u64> {
 
 fn workspace_page_order_path(workspace_root: &Path) -> PathBuf {
     workspace_root.join("uniseq").join(PAGE_ORDER_FILE_NAME)
+}
+
+#[derive(Serialize)]
+struct ScratchpadContent {
+    text: String,
+    revision: FileFingerprintDto,
+}
+
+fn read_scratchpad(root: &Path) -> CommandResult<Option<ScratchpadContent>> {
+    let path = root.join(SCRATCHPAD_PATH);
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(ScratchpadContent {
+            revision: FileFingerprint::from_text(&text).into(),
+            text,
+        })),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ErrorDto::io(&path, &error)),
+    }
+}
+
+fn write_scratchpad(
+    root: &Path,
+    text: String,
+    expected_revision: Option<FileFingerprint>,
+) -> CommandResult<ScratchpadContent> {
+    let path = root.join(SCRATCHPAD_PATH);
+    let revision = read_scratchpad(root)?.map(|content| FileFingerprint::from(content.revision));
+    if revision != expected_revision {
+        return Err(CoreError::StructuralConflict { path }.into());
+    }
+    sync::write_file_atomically(&path, text.as_bytes()).map_err(|error| ErrorDto {
+        code: "io_error",
+        message: error.message().to_owned(),
+        path: Some(workspace_path_to_string(&path)),
+    })?;
+    Ok(ScratchpadContent {
+        revision: FileFingerprint::from_text(&text).into(),
+        text,
+    })
 }
 
 fn ai_chat_dir_path(workspace_root: &Path) -> PathBuf {
@@ -4819,6 +4903,30 @@ mod tests {
 
         controller.close_workspace();
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scratchpad_creates_on_save_and_preserves_external_edits() {
+        let root = unique_temp_dir("uniseq-app-scratchpad");
+        let path = root.join(SCRATCHPAD_PATH);
+        assert!(read_scratchpad(&root).unwrap().is_none());
+        assert!(!path.exists());
+
+        let saved = write_scratchpad(&root, "- First note\r\n".to_owned(), None).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "- First note\r\n");
+        let previous_revision = FileFingerprint::from(saved.revision);
+        let saved =
+            write_scratchpad(&root, "- Updated\n".to_owned(), Some(previous_revision)).unwrap();
+        assert_eq!(read_scratchpad(&root).unwrap().unwrap().text, "- Updated\n");
+
+        fs::write(&path, "Changed outside Uniseq").unwrap();
+        let stale = write_scratchpad(&root, String::new(), Some(saved.revision.into()));
+        assert!(matches!(stale, Err(error) if error.code == "structural_conflict"));
+        assert_eq!(
+            read_scratchpad(&root).unwrap().unwrap().text,
+            "Changed outside Uniseq"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

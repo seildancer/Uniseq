@@ -2,6 +2,7 @@
   color-scheme: light dark;
   --bg: #ffffff;
   --ai-chat-surface: color-mix(in srgb, var(--bg) 94%, black);
+  --active-block-bg: color-mix(in srgb, var(--ink) 4%, transparent);
   --panel: #f5f5f2;
   --panel-strong: #f5f5f2;
   --ink: #111111;
@@ -24,6 +25,7 @@
   color-scheme: dark;
   --bg: #202628;
   --ai-chat-surface: color-mix(in srgb, var(--bg) 85%, black);
+  --active-block-bg: var(--ai-chat-surface);
   --panel: #252b2d;
   --panel-strong: #252b2d;
   --ink: #e9ece7;
@@ -1919,6 +1921,93 @@ h2 {
   gap: 0;
 }
 
+.stream-panel-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.scratchpad {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.scratchpad-surface {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.scratchpad-surface:is(:focus-within, [data-resizing]) {
+  background: var(--active-block-bg);
+}
+
+.scratchpad-text {
+  flex: 1;
+  min-height: 0;
+  padding: 0 8px;
+  resize: none;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.95rem;
+  line-height: 1.6;
+  overscroll-behavior: contain;
+}
+
+.scratchpad-retry {
+  align-self: flex-start;
+  margin-inline: 8px;
+}
+
+.scratchpad-resizer {
+  position: relative;
+  display: grid;
+  flex: 0 0 24px;
+  place-items: end center;
+  cursor: row-resize;
+  touch-action: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.scratchpad-surface:is(:focus-within, [data-resizing]) .scratchpad-resizer {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.scratchpad-resizer::before {
+  width: 20px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--muted);
+  opacity: 0.55;
+  content: "";
+}
+
+.scratchpad-resizer:is(:hover, :active, :focus-visible)::before {
+  opacity: 1;
+}
+
+.scratchpad-resizer:focus-visible::after {
+  position: absolute;
+  inset-block: 2px;
+  inset-inline: 0;
+  width: 44px;
+  margin-inline: auto;
+  outline: 1px solid var(--muted);
+  outline-offset: -1px;
+  content: "";
+}
+
 .stream-dual-wrap {
   flex: 1;
   display: flex;
@@ -3108,7 +3197,7 @@ code {
 }
 
 .markdown-editor .cm-focused:not([data-editor-idle]) .markdown-block-active {
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  background: var(--active-block-bg);
 }
 
 .markdown-editor .markdown-block-active:not(.markdown-block-active + .markdown-block-active) {
@@ -3119,10 +3208,6 @@ code {
 .markdown-editor .markdown-block-active:not(:has(+ .markdown-block-active)) {
   border-bottom-left-radius: 6px;
   border-bottom-right-radius: 6px;
-}
-
-[data-theme="dark"] .markdown-editor .cm-focused:not([data-editor-idle]) .markdown-block-active {
-  background: var(--ai-chat-surface);
 }
 
 .markdown-editor .markdown-heading-marker-only [class*="cm-header-"],
