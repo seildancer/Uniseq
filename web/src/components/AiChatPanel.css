@@ -911,10 +911,6 @@
   pointer-events: none;
 }
 
-.workspace-body--mobile.workspace-body--chat-mobile > .editor-panel {
-  transition: visibility 0s var(--workspace-sidebar-motion-duration);
-}
-
 .workspace-body--mobile[data-panel-swipe="chat"] > :is(.ai-chat-dock, .editor-panel) {
   visibility: visible;
   transition: none;

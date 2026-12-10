@@ -3588,14 +3588,13 @@ code {
   inset: 0;
   z-index: 99;
   background: var(--mobile-panel-dim);
-  backdrop-filter: blur(7px);
   opacity: 0;
   will-change: opacity;
   pointer-events: none;
   transition: opacity var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
 }
 
-/* Fade the dimming and the blur together so the editor comes through on the right. */
+/* Let the receding editor come through on the right. */
 .workspace-body--mobile:not(.workspace-body--chat-mobile, [data-panel-swipe="chat"]) > .mobile-panel-backdrop {
   mask-image: linear-gradient(to right, black 38%, rgb(0 0 0 / 88%) 66%, transparent);
 }
@@ -3611,9 +3610,23 @@ code {
 
 .workspace-body--mobile > .editor-panel {
   flex: 1;
+  transition:
+    scale var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing),
+    filter var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing),
+    visibility 0s;
+}
+
+.workspace-body--mobile:is(:not(.workspace-body--sidebar-collapsed), .workspace-body--chat-mobile) > .editor-panel {
+  scale: 0.95;
+  filter: blur(6px);
+}
+
+.workspace-body--mobile.workspace-body--chat-mobile > .editor-panel {
+  transition-delay: 0s, 0s, var(--workspace-sidebar-motion-duration);
 }
 
 .workspace-body--mobile[data-panel-swipe] > .mobile-panel-backdrop,
+.workspace-body--mobile[data-panel-swipe] > .editor-panel,
 .workspace-body--mobile[data-panel-swipe="sidebar"] > .workspace-sidebar :is(.mobile-panel-gradient, .mobile-panel-gradient-depth),
 .workspace-body--mobile[data-panel-swipe="chat"] > .ai-chat-dock :is(.mobile-panel-gradient, .mobile-panel-gradient-depth) {
   transition: none;
@@ -3622,6 +3635,10 @@ code {
 @media (prefers-reduced-motion: reduce) {
   .workspace-body--mobile {
     --workspace-sidebar-motion-duration: 1ms;
+  }
+
+  .workspace-body--mobile:is(:not(.workspace-body--sidebar-collapsed), .workspace-body--chat-mobile) > .editor-panel {
+    scale: none;
   }
 }
 

@@ -38,6 +38,8 @@ export function useMobilePanelSwipe(bodyRef, { enabled, sidebarOpen, chatOpen, o
         swipe.gradient?.style.removeProperty("opacity");
         swipe.gradientDepth?.style.removeProperty("opacity");
         swipe.backdrop?.style.removeProperty("opacity");
+        swipe.editor?.style.removeProperty("scale");
+        swipe.editor?.style.removeProperty("filter");
       }
       swipe = null;
     }
@@ -57,6 +59,11 @@ export function useMobilePanelSwipe(bodyRef, { enabled, sidebarOpen, chatOpen, o
         swipe.gradientDepth.style.opacity = String(progress ** 0.7);
       }
       if (swipe.backdrop) swipe.backdrop.style.opacity = String(1 - (1 - progress) ** 3);
+      if (swipe.editor) {
+        const depth = 1 - (1 - progress) ** 2;
+        if (!swipe.reducedMotion) swipe.editor.style.scale = String(1 - 0.05 * depth);
+        swipe.editor.style.filter = `blur(${6 * depth}px)`;
+      }
     }
 
     function start(event) {
@@ -125,6 +132,7 @@ export function useMobilePanelSwipe(bodyRef, { enabled, sidebarOpen, chatOpen, o
         swipe.gradientDepth = swipe.gradient?.firstElementChild;
         swipe.viewportWidth = bounds.width;
         swipe.backdrop = body.querySelector(":scope > .mobile-panel-backdrop");
+        swipe.editor = body.querySelector(":scope > .editor-panel");
         swipe.direction = direction;
         swipe.width = width;
         // Pick up from the current rendered position if a transition is still settling.
