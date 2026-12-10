@@ -241,7 +241,20 @@ export default function WorkspaceSearch({ diaryLocked, workspacePages, onClose, 
           ) : total === 0 ? (
             <div className="search-state" role="status">
               <p className="search-state-title">No matches</p>
-              <p>{scope === "all" ? "Try fewer words or a different spelling." : "Try fewer words or switch to All."}</p>
+              {scope === "all" ? (
+                <p>Try fewer words or a different spelling.</p>
+              ) : (
+                <button
+                  className="search-retry"
+                  type="button"
+                  onClick={() => {
+                    setScope("all");
+                    inputRef.current.focus();
+                  }}
+                >
+                  Search all
+                </button>
+              )}
             </div>
           ) : null}
           <ul className="search-results" id={listId} role="listbox" aria-label="Search results" hidden={!results.length}>

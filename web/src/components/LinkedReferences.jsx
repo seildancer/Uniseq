@@ -47,13 +47,7 @@ export default function LinkedReferences({
 
   if (entries.length === 0) {
     return (
-      <section className="linked-refs-panel">
-        <div className="linked-refs-heading">
-          <h2>Linked references</h2>
-          <span className="linked-refs-count">0</span>
-        </div>
-        <p className="empty-state">Mentions from other pages will appear here.</p>
-      </section>
+      <p className="linked-refs-panel linked-refs-empty">No linked references yet</p>
     );
   }
 
