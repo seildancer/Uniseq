@@ -2409,6 +2409,7 @@ h2 {
 }
 
 .page-tree-row:hover .page-tree-actions,
+.page-tree-row--active .page-tree-actions,
 .page-tree-row--menu-open .page-tree-actions {
   visibility: visible;
 }
