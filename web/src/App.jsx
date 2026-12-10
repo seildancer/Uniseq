@@ -954,6 +954,9 @@ export default function App() {
   const [startupSyncError, setStartupSyncError] = useState(null);
   const manualSyncRunningRef = useRef(false);
   const backgroundSyncListenerReadyRef = useRef(Promise.resolve());
+  const syncProgressListenerReadyRef = useRef(Promise.resolve());
+  const remoteOpenRunningRef = useRef(false);
+  const retryRemoteOnReturnRef = useRef(false);
   const refreshSyncedFileRef = useRef(null);
   const [syncConflictDetail, setSyncConflictDetail] = useState(null);
   const [expandedPageIds, setExpandedPageIds] = useState({});
@@ -2069,9 +2072,11 @@ export default function App() {
     }
   }
 
-  async function openRemoteWorkspace(workspaceOverride = null) {
-    const syncRootUrl = syncRootFromRemoteState(remoteState);
-    if (!syncRootUrl) return;
+  async function openRemoteWorkspace(workspaceOverride = null, { resume = false } = {}) {
+    const syncRootUrl = resume ? null : syncRootFromRemoteState(remoteState);
+    if (remoteOpenRunningRef.current || (!resume && !syncRootUrl)) return false;
+    remoteOpenRunningRef.current = true;
+    retryRemoteOnReturnRef.current = false;
     setBusyAction("open-remote");
     setSyncProgress({
       operation: "initial_pull",
@@ -2079,31 +2084,38 @@ export default function App() {
       current: 0,
       total: 0,
       path: null,
-      detail: "Preparing remote workspace",
+      detail: resume ? "Resuming remote workspace download" : "Preparing remote workspace",
     });
     setActionError(null);
 
     try {
-      const workspace = workspaceOverride ?? await ensureRemoteWorkspace();
-      console.info("[uniseq] opening remote workspace", {
-        syncRootUrl,
-        workspaceId: workspace.id,
-        workspaceName: workspace.name,
-      });
-      const localRootPath = showDesktopWindowControls && remoteLocalState.parentPath && remoteLocalState.folderName.trim()
-        ? `${remoteLocalState.parentPath}/${remoteLocalState.folderName.trim()}`
-        : null;
-      const openedWorkspace = await invoke("open_remote_workspace", {
-        provider: remoteState.provider,
-        syncRootUrl,
-        remoteWorkspaceId: workspace.id,
-        remoteWorkspaceName: workspace.name,
-        authKind: syncAuthKindFromDiscovery(remoteState.authDiscovery),
-        authToken: remoteState.authToken,
-        refreshToken: remoteState.refreshToken || null,
-        supabasePublishableKey: remoteState.provider === "uniseq" ? SUPABASE_PUBLISHABLE_KEY : null,
-        localRootPath,
-      });
+      await syncProgressListenerReadyRef.current;
+      let openedWorkspace;
+      if (resume) {
+        openedWorkspace = await invoke("resume_remote_workspace");
+        if (!openedWorkspace) return false;
+      } else {
+        const workspace = workspaceOverride ?? await ensureRemoteWorkspace();
+        console.info("[uniseq] opening remote workspace", {
+          syncRootUrl,
+          workspaceId: workspace.id,
+          workspaceName: workspace.name,
+        });
+        const localRootPath = showDesktopWindowControls && remoteLocalState.parentPath && remoteLocalState.folderName.trim()
+          ? `${remoteLocalState.parentPath}/${remoteLocalState.folderName.trim()}`
+          : null;
+        openedWorkspace = await invoke("open_remote_workspace", {
+          provider: remoteState.provider,
+          syncRootUrl,
+          remoteWorkspaceId: workspace.id,
+          remoteWorkspaceName: workspace.name,
+          authKind: syncAuthKindFromDiscovery(remoteState.authDiscovery),
+          authToken: remoteState.authToken,
+          refreshToken: remoteState.refreshToken || null,
+          supabasePublishableKey: remoteState.provider === "uniseq" ? SUPABASE_PUBLISHABLE_KEY : null,
+          localRootPath,
+        });
+      }
       setActiveWorkspace(openedWorkspace);
       resetSelectionHistory(defaultStreamSelection());
       setLastStreamDate(todayDateName());
@@ -2116,13 +2128,19 @@ export default function App() {
       await loadSyncStatus().catch(() => setSyncStatus(null));
       setStartupError(null);
       setMode("workspace");
+      return true;
     } catch (error) {
       console.error("[uniseq] remote workspace open failed", error);
       setActionError(normalizeError(error));
     } finally {
+      remoteOpenRunningRef.current = false;
       setSyncProgress(null);
       setBusyAction("");
     }
+    if (retryRemoteOnReturnRef.current && !document.hidden) {
+      return openRemoteWorkspace(null, { resume: true });
+    }
+    return false;
   }
 
   async function handleOpenRemoteWorkspace(event) {
@@ -3932,6 +3950,10 @@ export default function App() {
 
         try {
           await backgroundSyncListenerReadyRef.current;
+          if (await invoke("has_pending_remote_workspace").catch(() => false)) {
+            const resumed = await openRemoteWorkspace(null, { resume: true });
+            if (resumed) return;
+          }
           const lastWorkspacePath = await invoke("get_last_workspace_path");
           if (!lastWorkspacePath) {
             if (isBootEffectMountedRef.current) {
@@ -3966,6 +3988,28 @@ export default function App() {
       isBootEffectMountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    async function resumeOnReturn() {
+      if (document.hidden) return;
+      if (remoteOpenRunningRef.current) {
+        retryRemoteOnReturnRef.current = true;
+        return;
+      }
+      if (mode !== "onboarding" || busyAction) return;
+      const pending = await invoke("has_pending_remote_workspace").catch(() => false);
+      if (pending && active && !document.hidden) {
+        await openRemoteWorkspace(null, { resume: true });
+      }
+    }
+
+    document.addEventListener("visibilitychange", resumeOnReturn);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", resumeOnReturn);
+    };
+  }, [mode, busyAction]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-select the first page when the page list changes.
   // Depends on `pages` (state, stable reference), not `regularPages` (computed, new ref every render).
@@ -4079,8 +4123,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    let unlisten;
-    listen("sync-progress", (event) => {
+    const subscription = listen("sync-progress", (event) => {
       console.info("[uniseq-debug] sync-progress raw", event.payload);
       const progress = coerceSyncProgress(event.payload);
       if (!progress) {
@@ -4088,12 +4131,16 @@ export default function App() {
         return;
       }
       console.info("[uniseq-debug] sync-progress coerced", progress);
-      setSyncProgress({ ...progress, showCount: event.payload.show_count === true });
+      if (!remoteOpenRunningRef.current || progress.operation === "initial_pull") {
+        setSyncProgress({ ...progress, showCount: event.payload.show_count === true });
+      }
       if (shouldLogSyncProgress(progress)) {
         console.info("[uniseq] sync progress", progress);
       }
-    }).then((fn) => { unlisten = fn; });
-    return () => { unlisten?.(); };
+    });
+    syncProgressListenerReadyRef.current = subscription;
+    void subscription.catch(console.error);
+    return () => { void subscription.then((unlisten) => unlisten(), () => {}); };
   }, []);
 
   useEffect(() => {

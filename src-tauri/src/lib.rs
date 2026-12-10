@@ -26,6 +26,7 @@ mod sync;
 mod sync_editor;
 
 const LAST_WORKSPACE_FILE_NAME: &str = "last-workspace.txt";
+const PENDING_REMOTE_WORKSPACE_FILE_NAME: &str = "pending-remote-workspace.txt";
 const PAGE_ORDER_FILE_NAME: &str = "page-order.json";
 const SCRATCHPAD_PATH: &str = "uniseq/scratchpad.md";
 const SCRATCHPAD_EDITOR_ID: &str = "scratchpad";
@@ -42,6 +43,7 @@ const AI_MEMORY_TARGET_WORDS: usize = 1_500;
 #[derive(Default)]
 struct AppState {
     controller: Mutex<WorkspaceController>,
+    initial_pull_lock: Mutex<()>,
     sync_lock: Arc<Mutex<()>>,
     window_focused: AtomicBool,
     sync_editors: Mutex<sync_editor::SyncEditors>,
@@ -460,6 +462,11 @@ impl WorkspaceController {
         // Opening a renamed or unavailable workspace must not create an empty
         // replacement at its remembered path and lose its sync identity.
         fs::metadata(&root_path).map_err(|error| ErrorDto::io(&root_path, &error))?;
+        if sync::initial_pull_pending(&root_path) {
+            return Err(ErrorDto::sync(
+                "Resume the remote download before opening this workspace.",
+            ));
+        }
         prepare_workspace_root(&root_path).map_err(ErrorDto::from)?;
         let mut session = WorkspaceSession::open(&root_path).map_err(ErrorDto::from)?;
         session.start_watching_default();
@@ -1882,7 +1889,17 @@ async fn open_remote_workspace(
         )
     })
     .await
-    .map_err(|error| ErrorDto::sync(format!("remote workspace open task failed: {error}")))?
+    .unwrap_or_else(|error| {
+        Err(ErrorDto::sync(format!(
+            "remote workspace open task failed: {error}"
+        )))
+    })
+    .inspect_err(|error| {
+        eprintln!(
+            "[uniseq initial pull] remote workspace open failed: {:?}",
+            error.message
+        );
+    })
 }
 
 fn open_remote_workspace_blocking(
@@ -1897,6 +1914,8 @@ fn open_remote_workspace_blocking(
     supabase_publishable_key: Option<String>,
     local_root_path: Option<String>,
 ) -> CommandResult<WorkspaceOpenDto> {
+    let state = app.state::<AppState>();
+    let _guard = state.initial_pull_lock.lock().unwrap();
     let config = sync::SyncConfig::new_with_auth(
         sync::SyncProviderKind::from(provider),
         sync_root_url,
@@ -1911,6 +1930,16 @@ fn open_remote_workspace_blocking(
         None => remote_workspace_path(&app, &config.sync_root_url, &config.remote_workspace_id)?,
     };
     prepare_workspace_root(&root_path).map_err(ErrorDto::from)?;
+    if sync::initial_pull_pending(&root_path) {
+        let previous = sync::read_sync_config(&root_path).map_err(ErrorDto::from)?;
+        if !previous.is_some_and(|previous| {
+            previous.provider == config.provider
+                && previous.sync_root_url == config.sync_root_url
+                && previous.remote_workspace_id == config.remote_workspace_id
+        }) {
+            sync::reset_initial_pull(&root_path).map_err(ErrorDto::from)?;
+        }
+    }
     sync::write_sync_config(&root_path, &config).map_err(ErrorDto::from)?;
     sync::write_sync_auth_secrets(
         &root_path,
@@ -1921,16 +1950,87 @@ fn open_remote_workspace_blocking(
         },
     )
     .map_err(ErrorDto::from)?;
-    let provider = sync_provider_for_config(&root_path, &config)?;
-    sync::initial_pull_with_progress(&root_path, &provider, |progress| {
-        let _ = app.emit(SYNC_PROGRESS_EVENT, &progress);
-    })
+    sync::begin_initial_pull(&root_path).map_err(ErrorDto::from)?;
+    sync::write_file_atomically(
+        &pending_remote_workspace_file(&app)?,
+        root_path.to_string_lossy().as_bytes(),
+    )
     .map_err(ErrorDto::from)?;
+    finish_remote_workspace_open(&app, &root_path, &config)
+}
+
+#[tauri::command]
+fn has_pending_remote_workspace(app: AppHandle) -> CommandResult<bool> {
+    Ok(read_persisted_workspace_path(&pending_remote_workspace_file(&app)?)?.is_some())
+}
+
+#[tauri::command]
+async fn resume_remote_workspace(app: AppHandle) -> CommandResult<Option<WorkspaceOpenDto>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let _guard = state.initial_pull_lock.lock().unwrap();
+        let pending = pending_remote_workspace_file(&app)?;
+        let Some(root) = read_persisted_workspace_path(&pending)?.map(PathBuf::from) else {
+            return Ok(None);
+        };
+        let Some(config) = sync::read_sync_config(&root).map_err(ErrorDto::from)? else {
+            remove_persisted_workspace_path(&pending)?;
+            return Ok(None);
+        };
+        if sync::initial_pull_pending(&root) {
+            finish_remote_workspace_open(&app, &root, &config).map(Some)
+        } else {
+            // The sync state was saved before the app could open the workspace.
+            open_downloaded_workspace(&app, &root).map(Some)
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(ErrorDto::sync(format!(
+            "remote workspace resume task failed: {error}"
+        )))
+    })
+    .inspect_err(|error| {
+        eprintln!(
+            "[uniseq initial pull] remote workspace resume failed: {:?}",
+            error.message
+        );
+    })
+}
+
+fn finish_remote_workspace_open(
+    app: &AppHandle,
+    root_path: &Path,
+    config: &sync::SyncConfig,
+) -> CommandResult<WorkspaceOpenDto> {
+    let progress = |progress| {
+        let _ = app.emit(SYNC_PROGRESS_EVENT, &progress);
+    };
+    let provider = sync_provider_for_config(root_path, config)?;
+    match sync::initial_pull_with_progress(root_path, &provider, progress) {
+        Err(error) if error.auth_expired => {
+            let secrets = sync::read_sync_auth_secrets(root_path).map_err(ErrorDto::from)?;
+            let refreshed = sync::refresh_supabase_auth(&config.sync_root_url, &secrets)
+                .map_err(ErrorDto::from)?;
+            sync::write_sync_auth_secrets(root_path, &refreshed).map_err(ErrorDto::from)?;
+            let provider = sync_provider_for_config(root_path, config)?;
+            sync::initial_pull_with_progress(root_path, &provider, progress)
+                .map_err(ErrorDto::from)?;
+        }
+        result => {
+            result.map_err(ErrorDto::from)?;
+        }
+    }
+    open_downloaded_workspace(app, root_path)
+}
+
+fn open_downloaded_workspace(app: &AppHandle, root_path: &Path) -> CommandResult<WorkspaceOpenDto> {
     let state = app.state::<AppState>();
     let mut controller = state.controller.lock().unwrap();
     let opened = controller.open_workspace(root_path.to_string_lossy().to_string())?;
+    write_last_workspace_path(app, &opened.root_path)?;
+    remove_persisted_workspace_path(&pending_remote_workspace_file(app)?)?;
     controller.start_sync_loop(app.clone(), Arc::clone(&state.sync_lock));
-    write_last_workspace_path(&app, &opened.root_path)?;
     Ok(opened)
 }
 
@@ -3146,6 +3246,8 @@ pub fn run() {
             open_workspace,
             create_workspace,
             open_remote_workspace,
+            has_pending_remote_workspace,
+            resume_remote_workspace,
             close_workspace,
             get_last_workspace_path,
             clear_last_workspace_path,
@@ -4265,9 +4367,16 @@ fn last_workspace_path_file(app: &AppHandle) -> CommandResult<PathBuf> {
     Ok(app_storage_dir(app)?.join(LAST_WORKSPACE_FILE_NAME))
 }
 
+fn pending_remote_workspace_file(app: &AppHandle) -> CommandResult<PathBuf> {
+    Ok(app_storage_dir(app)?.join(PENDING_REMOTE_WORKSPACE_FILE_NAME))
+}
+
 fn read_last_workspace_path(app: &AppHandle) -> CommandResult<Option<String>> {
-    let path = last_workspace_path_file(app)?;
-    match fs::read_to_string(&path) {
+    read_persisted_workspace_path(&last_workspace_path_file(app)?)
+}
+
+fn read_persisted_workspace_path(path: &Path) -> CommandResult<Option<String>> {
+    match fs::read_to_string(path) {
         Ok(contents) => {
             let trimmed = contents.trim();
             if trimmed.is_empty() {
@@ -4277,7 +4386,7 @@ fn read_last_workspace_path(app: &AppHandle) -> CommandResult<Option<String>> {
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(ErrorDto::io(&path, &error)),
+        Err(error) => Err(ErrorDto::io(path, &error)),
     }
 }
 
@@ -4311,11 +4420,14 @@ fn write_last_workspace_path(app: &AppHandle, workspace_path: &str) -> CommandRe
 }
 
 fn clear_persisted_last_workspace_path(app: &AppHandle) -> CommandResult<bool> {
-    let path = last_workspace_path_file(app)?;
-    match fs::remove_file(&path) {
+    remove_persisted_workspace_path(&last_workspace_path_file(app)?)
+}
+
+fn remove_persisted_workspace_path(path: &Path) -> CommandResult<bool> {
+    match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(ErrorDto::io(&path, &error)),
+        Err(error) => Err(ErrorDto::io(path, &error)),
     }
 }
 
