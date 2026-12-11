@@ -1011,15 +1011,14 @@ h2 {
   line-height: 1;
 }
 
-.window-control-button--toggle-active {
+.window-control-button--toggle[aria-pressed="true"] {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
 
-.window-control-button--toggle-active:hover,
-.window-control-button--toggle-active:focus-visible {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  color: var(--accent);
+.window-control-button--toggle:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .window-control-button--close:hover {

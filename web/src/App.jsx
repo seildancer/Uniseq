@@ -864,7 +864,7 @@ export default function App() {
   const [streamOrder, setStreamOrder] = useState([]);
   const diaryPrivacy = useDiaryPrivacy(workspace);
   const [hideEmptyStreamDates, setHideEmptyStreamDates] = useState(
-    () => localStorage.getItem(HIDE_EMPTY_STREAM_DATES_STORAGE_KEY) === "true",
+    () => (localStorage.getItem(HIDE_EMPTY_STREAM_DATES_STORAGE_KEY) ?? "true") === "true",
   );
   const [selectionHistoryState, setSelectionHistoryState] = useState(() => ({
     entries: [defaultStreamSelection()],
@@ -1697,10 +1697,10 @@ export default function App() {
             ) : null}
             {streamSelection ? (
               <button
-                className={`window-control-button window-control-button--toggle${hideEmptyStreamDates ? " window-control-button--toggle-active" : ""}`}
+                className="window-control-button window-control-button--toggle"
                 type="button"
-                aria-pressed={hideEmptyStreamDates}
-                aria-label={hideEmptyStreamDates ? "Show empty dates" : "Hide empty dates"}
+                aria-pressed={!hideEmptyStreamDates}
+                aria-label="Show empty dates"
                 title={hideEmptyStreamDates ? "Show empty dates" : "Hide empty dates"}
                 onClick={() => setHideEmptyStreamDates((enabled) => !enabled)}
               >
