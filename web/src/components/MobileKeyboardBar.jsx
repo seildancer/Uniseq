@@ -1,8 +1,16 @@
-import { useEffect, useRef } from "react";
+import { redo, undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
+import { dedentNote, indentNote, insertNoteNewline } from "../plugins/markdownKeymap.js";
 
-function dispatchKey(key, modifiers = {}) {
+function runEditorCommand(command, key, modifiers = {}) {
   const target = document.activeElement;
   if (!target) return;
+  const view = EditorView.findFromDOM(target);
+  if (view?.contentDOM === target && view.hasFocus) {
+    command(view);
+    return;
+  }
+  if (!key) return;
 
   const init = {
     key,
@@ -17,28 +25,14 @@ function dispatchKey(key, modifiers = {}) {
 }
 
 function Btn({ icon, title, onPress }) {
-  const ref = useRef(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const handleTouchStart = (event) => {
-      event.preventDefault();
-      onPress();
-    };
-    el.addEventListener("touchstart", handleTouchStart, { passive: false });
-    return () => el.removeEventListener("touchstart", handleTouchStart);
-  }, [onPress]);
-
+  // Keep the editor focused so the tap leaves the software keyboard open.
   return (
     <button
-      ref={ref}
       className="mobile-keyboard-bar-btn"
       title={title}
-      onMouseDown={(event) => {
-        event.preventDefault();
-        onPress();
-      }}
+      onPointerDown={(event) => event.preventDefault()}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onPress}
       type="button"
     >
       {icon}
@@ -55,7 +49,7 @@ const SHORTCUT_BUTTONS = [
         <line x1="1" y1="2" x2="1" y2="12" strokeWidth="2" />
       </svg>
     ),
-    onPress: () => dispatchKey("Tab", { shift: true }),
+    onPress: () => runEditorCommand(dedentNote),
   },
   {
     title: "Tab (indent)",
@@ -65,7 +59,7 @@ const SHORTCUT_BUTTONS = [
         <line x1="19" y1="2" x2="19" y2="12" strokeWidth="2" />
       </svg>
     ),
-    onPress: () => dispatchKey("Tab"),
+    onPress: () => runEditorCommand(indentNote),
   },
   {
     title: "Shift+Enter (new line)",
@@ -75,7 +69,7 @@ const SHORTCUT_BUTTONS = [
         <path d="M6 5 3 8l3 3" />
       </svg>
     ),
-    onPress: () => dispatchKey("Enter", { shift: true }),
+    onPress: () => runEditorCommand(insertNoteNewline, "Enter", { shift: true }),
   },
   {
     title: "Undo",
@@ -85,7 +79,7 @@ const SHORTCUT_BUTTONS = [
         <path d="M2.5 1.5v3.5H6" />
       </svg>
     ),
-    onPress: () => dispatchKey("z", { ctrl: true }),
+    onPress: () => runEditorCommand(undo, "z", { ctrl: true }),
   },
   {
     title: "Redo",
@@ -95,7 +89,7 @@ const SHORTCUT_BUTTONS = [
         <path d="M13.5 1.5v3.5H10" />
       </svg>
     ),
-    onPress: () => dispatchKey("z", { ctrl: true, shift: true }),
+    onPress: () => runEditorCommand(redo, "z", { ctrl: true, shift: true }),
   },
 ];
 
