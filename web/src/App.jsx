@@ -26,13 +26,11 @@ import {
   applyOpenedAiChatSession,
   beginAiChatResponse,
   appendAiChatDelta,
-  buildAiChatContextSpec,
   createClosedAiChatState,
   createOpeningAiChatState,
   normalizeAiChatModel,
   reopenAiChatState,
   resolveAiChatModel,
-  shouldStartAiChatForSelection,
 } from "./utils/aiChat.js";
 import {
   dateHasContentForSelection,
@@ -1059,7 +1057,6 @@ export default function App() {
   loadedPageIdRef.current = loadedPageId;
   const aiChatOpenSeqRef = useRef(0);
   const aiChatRequestRef = useRef("");
-  const aiChatCompletionRef = useRef(null);
 
   const mobileViewportStyle = useMemo(() => (
     isMobile
@@ -1411,20 +1408,13 @@ export default function App() {
     }));
   }
 
-  async function startAiChatSession(privateMode = false, scope = null, preserveDraft = false) {
+  async function startAiChatSession(privateMode = false, preserveDraft = false) {
     if (!workspace || aiChatRequestRef.current) return;
-    const contextSpec = scope ?? buildAiChatContextSpec(selection, dualStreamNames);
-    const navigationContextSpec = buildAiChatContextSpec(selection, dualStreamNames);
-    if (!contextSpec) {
-      return;
-    }
 
     const previousSessionId = aiChat.sessionId;
     const seq = ++aiChatOpenSeqRef.current;
     setAiChat((current) => ({
       ...createOpeningAiChatState(isMobile, current.apiKey, current.model),
-      contextSpec,
-      navigationContextSpec,
       isPrivate: privateMode,
       sessions: current.sessions,
       draft: preserveDraft ? current.draft : "",
@@ -1432,7 +1422,6 @@ export default function App() {
     try {
       const openedSession = await invoke("open_ai_chat_session", {
         root: workspace.root_path.replaceAll("\\", "/"),
-        contextSpec,
         privateMode,
       });
       if (seq !== aiChatOpenSeqRef.current) {
@@ -1440,7 +1429,6 @@ export default function App() {
       }
       setAiChat((current) => ({
         ...applyOpenedAiChatSession(openedSession, isMobile, current.apiKey, current.model),
-        navigationContextSpec,
         isOpen: current.isOpen,
         sessions: current.sessions,
         draft: preserveDraft ? current.draft : "",
@@ -1462,62 +1450,17 @@ export default function App() {
 
   async function handleOpenAiChat() {
     if (isMobile) handleSetSidebarCollapsed(true);
-    if (isMobile && (aiChat.contextSpec || aiChat.sessionId)) {
-      setAiChat((current) => ({ ...current, isOpen: true }));
-      return;
-    }
-    if (shouldStartAiChatForSelection(aiChat, selection, dualStreamNames)) {
-      if (aiChatRequestRef.current) {
-        setAiChat((current) => ({ ...current, isOpen: true, loadingSession: true }));
-        const completion = aiChatCompletionRef.current;
-        await handleStopAiChat();
-        await completion;
-      }
-      await startAiChatSession(false);
-      return;
-    }
     if (aiChat.loadingSession) {
       setAiChat((current) => ({ ...current, isOpen: true }));
       return;
     }
-    if (aiChat.contextSpec || aiChat.sessionId || aiChat.messages.length > 0 || aiChat.previewSummary) {
+    if (aiChat.sessionTitle || aiChat.sessionId || aiChat.draft) {
       setAiChat((current) => reopenAiChatState(current, isMobile));
       return;
     }
     await startAiChatSession(false);
   }
 
-  useLayoutEffect(() => {
-    // Follow navigation only before the first turn. An explicit dropdown choice
-    // stays selected until the main panel moves to a different scope.
-    if (
-      aiChat.isOpen &&
-      !aiChat.loadingSession &&
-      !aiChat.sending &&
-      aiChat.messages.length === 0 &&
-      shouldStartAiChatForSelection(aiChat, selection, dualStreamNames)
-    ) {
-      void startAiChatSession(aiChat.isPrivate, null, true);
-    }
-  }, [
-    selection,
-    dualStreamNames,
-    aiChat.isOpen,
-    aiChat.loadingSession,
-    aiChat.sending,
-    aiChat.messages.length,
-    aiChat.navigationContextSpec,
-    aiChat.contextSpec,
-    aiChat.isPrivate,
-  ]);
-
-  async function handleNewAiChat(scope, preserveDraft = false) {
-    await startAiChatSession(false, scope, preserveDraft);
-  }
-
-  async function handleNewPrivateAiChat(scope, preserveDraft = false) {
-    await startAiChatSession(true, scope, preserveDraft);
-  }
 
   async function handleSelectAiChatSession(sessionId) {
     if (!sessionId || sessionId === aiChat.sessionId || aiChat.loadingSession || aiChatRequestRef.current) {
@@ -1536,7 +1479,6 @@ export default function App() {
       }
       setAiChat((current) => ({
         ...applyLoadedAiChatSession(session, current, isMobile, current.apiKey, current.model),
-        navigationContextSpec: buildAiChatContextSpec(selection, dualStreamNames),
         isOpen: current.isOpen,
       }));
       void refreshAiChatSessions();
@@ -1582,8 +1524,7 @@ export default function App() {
   async function handleSubmitAiChat(event, retry = false) {
     event?.preventDefault();
     const latestUserMessage = retry ? aiChat.retryMessage : aiChat.draft.trim();
-    if (!latestUserMessage || aiChat.loadingSession || aiChatRequestRef.current
-      || (!aiChat.sessionId && !aiChat.contextSpec)) return;
+    if (!latestUserMessage || aiChat.loadingSession || aiChatRequestRef.current || !aiChat.sessionTitle) return;
     const apiKey = aiChat.apiKey.trim();
     if (!apiKey) {
       setAiChat((current) => ({ ...current, error: "Enter your OpenAI API key first." }));
@@ -1593,9 +1534,6 @@ export default function App() {
     const requestId = crypto.randomUUID();
     const requestSeq = aiChatOpenSeqRef.current;
     aiChatRequestRef.current = requestId;
-    let finishResponse;
-    const completion = new Promise((resolve) => { finishResponse = resolve; });
-    aiChatCompletionRef.current = completion;
     setAiChat((current) => beginAiChatResponse(current, latestUserMessage, requestId, retry));
     let unlisten;
     let deltaBuffer = "";
@@ -1623,7 +1561,6 @@ export default function App() {
       const response = await invoke("ai_chat", {
         requestId,
         sessionId: aiChat.sessionId,
-        contextSpec: aiChat.contextSpec,
         priorMessages: [],
         latestUserMessage,
         apiKey,
@@ -1639,7 +1576,6 @@ export default function App() {
           sessionId: session.session_id,
           sessionTitle: session.title ?? current.sessionTitle,
           isPrivate: Boolean(session.is_private),
-          contextSpec: session.context_spec ?? current.contextSpec,
           previewSummary: session.preview_summary ?? current.previewSummary,
           truncated: Boolean(session.truncated),
           messages: session.messages,
@@ -1670,8 +1606,6 @@ export default function App() {
       clearTimeout(flushTimer);
       unlisten?.();
       if (aiChatRequestRef.current === requestId) aiChatRequestRef.current = "";
-      if (aiChatCompletionRef.current === completion) aiChatCompletionRef.current = null;
-      finishResponse();
     }
   }
 
@@ -4734,13 +4668,8 @@ export default function App() {
                   key={workspace.root_path}
                   isOpen={aiChat.isOpen}
                   isMobile={isMobile}
-                  contextSpec={aiChat.contextSpec}
-                  openingContextSpec={buildAiChatContextSpec(selection, dualStreamNames)}
-                  scopeOptions={[
-                    ...orderedStreamNames.map((name) => ({ label: name, spec: { kind: "stream_single", stream_name: name } })),
-                    ...(dualStreamNames.length >= 2 ? [{ label: dualStreamNames.slice(0, 2).join(" + "), spec: { kind: "stream_dual", stream_names: dualStreamNames.slice(0, 2) } }] : []),
-                    ...regularPages.map((page) => ({ label: page.page_id.replace(/^pages:/, "").replaceAll("/", " / "), spec: { kind: "page", page_id: page.page_id } })),
-                  ]}
+                  currentPageId={selection?.kind === "page" ? selection.pageId : ""}
+                  savePages={regularPages}
                   stopping={aiChat.stopping}
                   requestReady={aiChat.requestReady}
                   onSaveToNote={handleSaveAiChatNote}
@@ -4776,8 +4705,7 @@ export default function App() {
                     handleNavigateToPageId(pageId);
                   }}
                   onClose={handleCloseAiChat}
-                  onNewChat={(scope, preserveDraft) => void handleNewAiChat(scope, preserveDraft)}
-                  onNewPrivateChat={(scope, preserveDraft) => void handleNewPrivateAiChat(scope, preserveDraft)}
+                  onNewChat={(privateMode, preserveDraft) => void startAiChatSession(privateMode, preserveDraft)}
                   onSelectSession={(sessionId) => void handleSelectAiChatSession(sessionId)}
                   onDeleteSession={(sessionId) => void handleDeleteAiChatSession(sessionId)}
                   onDraftChange={(draft) => setAiChat((current) => ({ ...current, draft }))}

@@ -4577,7 +4577,10 @@ dependencies = [
 name = "uniseq-backend"
 version = "0.1.1"
 dependencies = [
+ "chrono",
  "notify",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

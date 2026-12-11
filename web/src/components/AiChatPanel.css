@@ -69,31 +69,6 @@
 .ai-composer:has(.ai-input:focus-visible) {
   background: color-mix(in srgb, var(--panel) 90%, var(--line));
 }
-.ai-compose-context {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: center;
-  column-gap: 12px;
-  row-gap: 7px;
-}
-.ai-compose-context select {
-  width: 100%;
-  min-width: 0;
-  min-height: 36px;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--ink);
-  font: inherit;
-  font-size: 0.82rem;
-}
-.ai-compose-context small {
-  grid-column: 1;
-  color: var(--muted);
-  font-size: 0.69rem;
-  line-height: 1.5;
-}
 .ai-input {
   width: 100%;
   min-height: 32px;
@@ -585,18 +560,10 @@
     margin: 0 12px 12px;
     padding: 12px;
   }
-  .ai-compose-context {
-    grid-template-columns: 1fr;
-    gap: 6px;
-  }
-  .ai-compose-context small {
-    grid-column: 1;
-  }
   .ai-input,
   .ai-key-entry input,
   .ai-save-form > input,
-  .ai-save-form > select,
-  .ai-compose-context select {
+  .ai-save-form > select {
     font-size: 16px;
   }
   .ai-composer-options {
@@ -755,13 +722,11 @@
   overflow-wrap: anywhere;
 }
 
-.ai-reference summary,
-.ai-context-picker summary {
+.ai-reference summary {
   cursor: pointer;
 }
 
-.ai-reference:not([open]) summary,
-.ai-context-picker summary {
+.ai-reference:not([open]) summary {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -795,7 +760,6 @@
   gap: 6px;
 }
 
-.ai-context-picker summary,
 .ai-model-status {
   color: var(--muted);
   font-size: 0.78rem;
@@ -988,33 +952,7 @@
   text-wrap: balance;
 }
 
-.ai-chat-start .ai-context-picker {
-  position: relative;
-  width: min(100%, 20rem);
-  min-width: 0;
-}
-
-.ai-chat-start .ai-compose-context {
-  position: absolute;
-  z-index: 1;
-  inset-block-start: calc(100% + 4px);
-  inset-inline: 0;
-  padding: 8px;
-  border-radius: 8px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
-}
-
-.ai-chat-start .ai-context-picker summary {
-  width: fit-content;
-  max-width: 100%;
-  margin-inline: auto;
-  padding: 9px 12px;
-  border-radius: 7px;
-}
-
-.ai-chat-start .ai-context-picker summary:hover,
-.ai-chat-start .ai-context-picker[open] summary {
-  background: var(--hover);
-  color: var(--ink);
+.ai-chat-start > small {
+  color: var(--muted);
+  text-align: center;
 }

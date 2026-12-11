@@ -6,6 +6,8 @@ mod page;
 mod page_id;
 mod parser;
 mod read;
+mod retrieval;
+pub use retrieval::NoteEvidence;
 mod search;
 mod session;
 mod span;

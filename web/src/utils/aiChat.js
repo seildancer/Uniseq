@@ -1,28 +1,3 @@
-export function buildAiChatContextSpec(selection, dualStreamNames = []) {
-  if (!selection || typeof selection !== "object") {
-    return null;
-  }
-
-  if (selection.kind === "page" && selection.pageId) {
-    return { kind: "page", page_id: selection.pageId };
-  }
-
-  if (selection.kind === "stream_single" && selection.streamName) {
-    return { kind: "stream_single", stream_name: selection.streamName };
-  }
-
-  if (selection.kind === "stream_dual") {
-    return {
-      kind: "stream_dual",
-      stream_names: Array.isArray(dualStreamNames)
-        ? dualStreamNames.slice(0, 2)
-        : [],
-    };
-  }
-
-  return null;
-}
-
 export function resolveAiChatPresentation(isMobile) {
   return isMobile ? "mobile" : "desktop";
 }
@@ -59,8 +34,6 @@ export function createClosedAiChatState(
     sessionId: "",
     sessionTitle: "",
     isPrivate: false,
-    contextSpec: null,
-    navigationContextSpec: null,
     sessions: [],
     previewSummary: "",
     truncated: false,
@@ -97,7 +70,6 @@ export function applyOpenedAiChatSession(
     sessionId: openedSession?.session_id ?? "",
     sessionTitle: openedSession?.title ?? "New chat",
     isPrivate: Boolean(openedSession?.is_private),
-    contextSpec: openedSession?.context_spec ?? null,
     previewSummary: openedSession?.preview_summary ?? "",
     truncated: Boolean(openedSession?.truncated),
     messages: Array.isArray(openedSession?.messages)
@@ -128,7 +100,6 @@ export function applyLoadedAiChatSession(
     sessionId: session?.session_id ?? "",
     sessionTitle: session?.title ?? "New chat",
     isPrivate: Boolean(session?.is_private),
-    contextSpec: session?.context_spec ?? null,
     previewSummary: session?.preview_summary ?? "",
     truncated: Boolean(session?.truncated),
     messages: Array.isArray(session?.messages) ? session.messages : [],
@@ -153,44 +124,6 @@ export function reopenAiChatState(state, isMobile) {
     loadingSession: false,
     presentation: resolveAiChatPresentation(isMobile),
   };
-}
-
-export function aiChatScopeLabel(spec) {
-  if (spec?.kind === "stream_single") return spec.stream_name;
-  if (spec?.kind === "stream_dual")
-    return (spec.stream_names ?? []).join(" + ");
-  if (spec?.kind === "page")
-    return (spec.page_id ?? "").replace(/^pages:/, "").replaceAll("/", " / ");
-  return "Choose context";
-}
-
-export function sameAiChatContext(left, right) {
-  if (!left || !right || left.kind !== right.kind) return false;
-  if (left.kind === "page") return left.page_id === right.page_id;
-  if (left.kind === "stream_single")
-    return left.stream_name === right.stream_name;
-  if (left.kind === "stream_dual") {
-    return (
-      JSON.stringify(left.stream_names ?? []) ===
-      JSON.stringify(right.stream_names ?? [])
-    );
-  }
-  return false;
-}
-
-export function shouldStartAiChatForSelection(
-  state,
-  selection,
-  dualStreamNames,
-) {
-  const navigationContext = buildAiChatContextSpec(selection, dualStreamNames);
-  return Boolean(
-    navigationContext &&
-    !sameAiChatContext(
-      state.navigationContextSpec ?? state.contextSpec,
-      navigationContext,
-    ),
-  );
 }
 
 export function beginAiChatResponse(state, content, requestId, retry = false) {

@@ -1,0 +1,67 @@
+{
+  "today": "2026_12_11",
+  "notes": [
+    ["root", "pages/Atlas.md", "Atlas 프로젝트의 출발점은 사용자가 파일을 직접 소유하는 것."],
+    ["storage", "pages/Atlas___Storage.md", "로컬 저장 원칙을 정리한 문서. 날짜 미상."],
+    ["search", "pages/Atlas___Search.md", "검색 설계는 관련 기록의 연결을 보존해야 한다."],
+    ["first", "ideas/2025_10_12.md", "Keep the only copy on my laptop so it works without internet. [[Atlas/Storage]]"],
+    ["interim", "work/2026_02_03.md", "Baseline test on the train. [[Atlas/Storage]]"],
+    ["pivot", "work/2026_05_18.md", "로컬 저장 전환 결정. 두 기기 사이에 선택적 동기화를 허용한다. [[Atlas/Storage]]"],
+    ["same-day", "ideas/2026_05_18.md", "Maybe allow a remote mirror. [[Atlas/Storage]]"],
+    ["proposal", "ideas/2026_06_11.md", "충돌 시 사본 보존을 제안했다. [[Atlas/Storage]]"],
+    ["latest", "work/2026_11_09.md", "Shipped opt-in sync. Markdown files are still authoritative. [[Atlas/Storage]]"],
+    ["noise", "work/2026_11_10.md", "팀 회식 장소 예약. [[Atlas]]"],
+    ["idea", "ideas/2026_07_02.md", "연결된 페이지의 이웃을 따라가자. [[Atlas/Search]] [[Research]]\n  - 같은 아이디어를 두 번 세지 말 것."],
+    ["design", "work/2026_08_15.md", "검색 설계의 기원은 도서관 색인. [[Atlas/Search]] [[Atlas/Search]]"],
+    ["rollout", "work/2026_09_30.md", "Graph traversal shipped. [[Atlas/Search]]"],
+    ["other", "work/2026_09_30.md", "점심에 우동을 먹었다."],
+    ["outside", "work/2026_10_01.md", "Latency follow-up. [[Atlas/Search]]"],
+    ["air", "ideas/2026_07_01.md", "공기질 측정기 배터리를 교체한다."],
+    ["untagged", "ideas/2026_10_18.md", "No tags. Let the reader pick a different typeface in the editor."],
+    ["tail", "work/2026_10_22.md", "{{padding}} 마지막에만 등장하는 시계열압축 알고리즘."],
+    ["secret", "Diary/2026_08_16.md", "PRIVATE_CANARY 로컬 저장 검색 설계 시계열압축 [[Atlas/Search]] [[Atlas/Storage]]"]
+  ],
+  "cases": [
+    {
+      "name": "timeline", "query": "처음엔 왜 로컬 저장을 택했고 지금은 뭐가 달라졌어?",
+      "required": ["first", "pivot", "latest"], "excluded": ["noise", "design", "outside"],
+      "seed_targets": ["first", "pivot"]
+    },
+    {
+      "name": "hierarchy", "query": "이 프로젝트의 검색 설계가 어디서 나온 거야?", "current": "root",
+      "required": ["search", "idea", "design", "rollout"], "excluded": ["noise", "other", "latest"],
+      "seed_targets": ["design", "search"]
+    },
+    {
+      "name": "follow-up", "query": "그 결정 이후엔?", "previous": "로컬 저장 전환 결정", "anchor": "pivot",
+      "required": ["proposal", "latest"], "excluded": ["first", "interim", "pivot", "same-day", "storage", "noise"]
+    },
+    {
+      "name": "new-topic", "query": "우주선의 궤도 계산은?", "previous": "로컬 저장 전환 결정", "anchor": "pivot",
+      "required": [], "empty": true
+    },
+    {
+      "name": "quarter", "query": "지난 분기 내내 반복된 주제는?",
+      "required": ["idea", "design", "rollout"], "excluded": ["proposal", "outside", "storage", "search", "root"]
+    },
+    {
+      "name": "long", "query": "시계열압축은?", "required": ["tail"], "needle": "시계열압축", "seed_targets": ["tail"]
+    },
+    {
+      "name": "paraphrase", "query": "인터넷이 끊겨도 계속 쓸 수 있게 한 이유는?",
+      "required": ["first"], "excluded": ["other", "outside", "noise"], "seed_targets": ["first"]
+    },
+    {
+      "name": "untagged", "query": "Can I pick a different typeface?", "required": ["untagged"], "seed_targets": ["untagged"]
+    },
+    {
+      "name": "same-day", "query": "로컬 저장 전환 결정", "required": ["pivot", "same-day", "interim", "proposal"], "excluded": ["noise"]
+    },
+    {
+      "name": "current", "query": "이 노트 요약해줘", "current": "other", "required": ["other"], "excluded": ["rollout", "design"]
+    },
+    {
+      "name": "private", "query": "이 노트 요약해줘", "current": "secret", "required": [], "empty": true
+    }
+  ]
+}

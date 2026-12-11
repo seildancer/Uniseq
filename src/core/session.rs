@@ -69,6 +69,10 @@ pub struct WorkspaceSearch {
 }
 
 impl WorkspaceSearch {
+    pub fn retrieve_notes(&self, query: &str) -> Vec<super::NoteEvidence> {
+        super::retrieval::retrieve(&self.state.read().unwrap().cache, query)
+    }
+
     pub fn search_pages(&self, query: &str, options: SearchOptions) -> SearchResponse {
         self.state
             .read()

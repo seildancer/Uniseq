@@ -9,7 +9,6 @@ import {
 import ReactMarkdown from "react-markdown";
 import breaks from "remark-breaks";
 import gfm from "remark-gfm";
-import { aiChatScopeLabel, sameAiChatContext } from "../utils/aiChat.js";
 import "./AiChatPanel.css";
 import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
@@ -274,6 +273,12 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave }) {
           <span className="ai-stream-cursor" aria-hidden="true" />
         )}
       </div>
+      {message.references && !streaming && (
+        <details className="ai-message-body">
+          <summary>References</summary>
+          <p>{message.references}</p>
+        </details>
+      )}
       {message.role === "assistant" && message.content && !streaming && (
         <div className="ai-message-actions">
           <IconButton
@@ -302,9 +307,8 @@ export default function AiChatPanel({
   isPrivate,
   sessions = [],
   activeSessionId,
-  contextSpec,
-  openingContextSpec,
-  scopeOptions = [],
+  currentPageId,
+  savePages = [],
   previewSummary,
   truncated,
   messages,
@@ -332,7 +336,6 @@ export default function AiChatPanel({
   onOpenNote,
   onClose,
   onNewChat,
-  onNewPrivateChat,
   onSelectSession,
   onDeleteSession,
   onDraftChange,
@@ -362,19 +365,6 @@ export default function AiChatPanel({
   const newThread = messages.length === 0;
   const needsSetup = view === "chat" && !apiKey && newThread;
   const busy = sending || loadingSession;
-  const scopeLabel = aiChatScopeLabel(contextSpec);
-  const contextKey = JSON.stringify(contextSpec);
-  const choices = scopeOptions.some((option) =>
-    sameAiChatContext(option.spec, contextSpec),
-  )
-    ? scopeOptions
-    : [{ label: scopeLabel, spec: contextSpec }, ...scopeOptions].filter(
-        (option) => option.spec,
-      );
-  const selectedScope = JSON.stringify(
-    choices.find((option) => sameAiChatContext(option.spec, contextSpec))
-      ?.spec ?? contextSpec,
-  );
   function openView(nextView) {
     previousActionRef.current = document.activeElement;
     setView(nextView);
@@ -384,22 +374,17 @@ export default function AiChatPanel({
     const firstLine = content.split("\n").find((line) => line.trim()) ?? "";
     const title = firstLine.trim().replace(/^#+\s*/, "").replace(/[\\/:*?"<>|]/g, "").trim();
     setSaveTitle(title.slice(0, 72).trim() || "AI notes");
-    setSaveParent(openingContextSpec?.kind === "page" ? openingContextSpec.page_id : "");
+    setSaveParent(currentPageId);
     setSaveContent(content);
     setSaveError("");
     openView("save");
-  }, [openingContextSpec?.kind, openingContextSpec?.page_id]);
+  }, [currentPageId]);
 
   function returnToChat() {
     setView("chat");
   }
-  function newChat(
-    privateMode = isPrivate,
-    spec = openingContextSpec ?? contextSpec,
-    preserveDraft = false,
-  ) {
-    if (privateMode) onNewPrivateChat(spec, preserveDraft);
-    else onNewChat(spec, preserveDraft);
+  function newChat(privateMode = isPrivate, preserveDraft = false) {
+    onNewChat(privateMode, preserveDraft);
     returnToChat();
   }
   function jumpToLatest() {
@@ -431,7 +416,7 @@ export default function AiChatPanel({
 
   useLayoutEffect(() => {
     followRef.current = true;
-  }, [contextKey, messages[0]?.content]);
+  }, [activeSessionId, messages[0]?.content]);
   useLayoutEffect(() => {
     const el = transcriptRef.current;
     if (!el) return;
@@ -540,7 +525,7 @@ export default function AiChatPanel({
 
         {view === "chat" && !newThread && (previewSummary || truncated || isPrivate) && (
           <details className="ai-reference">
-            <summary>References · {scopeLabel}{isPrivate ? " · Temporary chat" : ""}</summary>
+            <summary>References{isPrivate ? " · Temporary chat" : ""}</summary>
             {previewSummary && <p>{previewSummary}</p>}
             {truncated && <p>Some notes were trimmed to fit.</p>}
           </details>
@@ -636,13 +621,11 @@ export default function AiChatPanel({
               onChange={(event) => setSaveParent(event.target.value)}
             >
               <option value="">Top level</option>
-              {scopeOptions
-                .filter((option) => option.spec.kind === "page")
-                .map((option) => (
-                  <option key={option.spec.page_id} value={option.spec.page_id}>
-                    {option.label}
-                  </option>
-                ))}
+              {savePages.map((page) => (
+                <option key={page.page_id} value={page.page_id}>
+                  {page.page_id.replace(/^pages:/, "").replaceAll("/", " / ")}
+                </option>
+              ))}
             </select>
             <div className="ai-save-preview">
               <ReactMarkdown remarkPlugins={markdownPlugins} components={markdownComponents}>
@@ -671,34 +654,7 @@ export default function AiChatPanel({
             {newThread && apiKey && (
               <div className="ai-chat-start">
                 <p>What would you like to ask about?</p>
-                <details className="ai-context-picker">
-                  <summary title={scopeLabel}>Scope: {scopeLabel}</summary>
-                  <div className="ai-compose-context">
-                    <select
-                      id="ai-chat-context"
-                      value={selectedScope || ""}
-                      disabled={busy}
-                      aria-label="Scope"
-                      onChange={(event) => {
-                        event.currentTarget.closest("details").open = false;
-                        newChat(isPrivate, JSON.parse(event.target.value), true);
-                      }}
-                    >
-                      {choices.map((option) => (
-                        <option
-                          key={JSON.stringify(option.spec)}
-                          value={JSON.stringify(option.spec)}
-                        >
-                          {option.label}
-                          {sameAiChatContext(option.spec, openingContextSpec)
-                            ? " (current view)"
-                            : ""}
-                        </option>
-                      ))}
-                    </select>
-                    {truncated && <small>Some notes were trimmed to fit.</small>}
-                  </div>
-                </details>
+                <small>Searches pages and streams automatically, except Diary.</small>
               </div>
             )}
             {!newThread && (
@@ -837,7 +793,7 @@ export default function AiChatPanel({
                           disabled={busy}
                           aria-pressed={isPrivate}
                           title="Temporary chats are not saved or added to workspace memory. Notes and messages are sent to OpenAI."
-                          onClick={() => newChat(!isPrivate, contextSpec, true)}
+                          onClick={() => newChat(!isPrivate, true)}
                         >
                           <Icon name="lock" />
                           Temporary
