@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { history, undo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
-import { noteMarkdownKeymap } from "../plugins/markdownKeymap.js";
+import { dedentNote, indentNote, noteMarkdownKeymap } from "../plugins/markdownKeymap.js";
 import { activeMarkdownBlock, toEditorBlockSpans } from "../plugins/markdownBlockHighlight.js";
 import { preserveMarkdownLineEndings, readMarkdown, replaceExternalMarkdown } from "./codeMirrorMarkdown.js";
 
@@ -39,6 +39,51 @@ test("indent and dedent move the entire bullet subtree", () => {
   assert.equal(tab.run(view), true);
   assert.equal(readMarkdown(view.state), "- A\n  - Parent\n    - Child\n- Next");
   assert.equal(tab.shift(view), true);
+  assert.equal(readMarkdown(view.state), source);
+});
+
+test("toolbar indentation adjusts ordinary text while Tab remains available for focus navigation", () => {
+  const view = editor("First\nSecond");
+  view.dispatch({ selection: { anchor: 2, head: 10 } });
+
+  const tab = noteMarkdownKeymap.find(({ key }) => key === "Tab");
+  assert.equal(tab.run(view), false);
+  assert.equal(indentNote(view), true);
+  assert.equal(readMarkdown(view.state), "  First\n  Second");
+  assert.deepEqual([view.state.selection.main.anchor, view.state.selection.main.head], [4, 14]);
+  assert.equal(dedentNote(view), true);
+  assert.equal(readMarkdown(view.state), "First\nSecond");
+});
+
+test("the toolbar can outdent an indented paragraph that follows a list", () => {
+  const source = "- List item\n\nParagraph";
+  const view = editor(source);
+  view.dispatch({ selection: { anchor: source.length } });
+  assert.equal(indentNote(view), true);
+  assert.equal(readMarkdown(view.state), "- List item\n\n  Paragraph");
+  assert.equal(dedentNote(view), true);
+  assert.equal(readMarkdown(view.state), source);
+});
+
+test("toolbar indentation at a bullet marker preserves list rules and moves its subtree", () => {
+  const source = "- First\n- Parent\n  - Child";
+  const view = editor(source);
+  assert.equal(indentNote(view), false);
+  assert.equal(dedentNote(view), false);
+  view.dispatch({ selection: { anchor: source.indexOf("- Parent") } });
+  assert.equal(indentNote(view), true);
+  assert.equal(readMarkdown(view.state), "- First\n  - Parent\n    - Child");
+  assert.equal(dedentNote(view), true);
+  assert.equal(readMarkdown(view.state), source);
+});
+
+test("toolbar indentation aligns numbered items and their children with the parent content", () => {
+  const source = "10. First\n11. Parent\n    - Child";
+  const view = editor(source);
+  view.dispatch({ selection: { anchor: source.indexOf("11.") } });
+  assert.equal(indentNote(view), true);
+  assert.equal(readMarkdown(view.state), "10. First\n    11. Parent\n        - Child");
+  assert.equal(dedentNote(view), true);
   assert.equal(readMarkdown(view.state), source);
 });
 
