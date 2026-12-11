@@ -2020,16 +2020,13 @@ h2 {
 }
 
 .scratchpad,
-.stream-single-pane,
-.stream-dual-panel,
-.linked-ref-row,
-.linked-refs-empty {
+.linked-ref-row {
   --writing-inset: 16px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--ink) 4%, var(--bg));
 }
 
-[data-theme="dark"] :is(.scratchpad, .stream-single-pane, .stream-dual-panel, .linked-ref-row, .linked-refs-empty) {
+[data-theme="dark"] :is(.scratchpad, .linked-ref-row) {
   background: color-mix(in srgb, black 19%, var(--bg));
 }
 
@@ -2293,11 +2290,8 @@ h2 {
   overflow-y: visible;
 }
 
-.stream-single-pane,
-.stream-dual-panel,
-.linked-ref-row,
-.linked-refs-empty {
-  padding: 10px var(--writing-inset);
+.linked-ref-row {
+  padding: 6px var(--writing-inset);
 }
 
 .stream-single-pane,
@@ -2357,9 +2351,26 @@ h2 {
   min-width: 0;
 }
 
-.stream-day-entry--empty:not(.stream-day-entry--focused) .stream-editor-pane .markdown-editor .cm-content {
-  min-height: 1.6em;
-  max-height: 1.6em;
+.stream-dual-panel .markdown-editor .cm-editor {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Fill the shared row with the final card, keeping earlier cards at natural height. */
+.stream-dual-panel .cm-content:has(> .thought-end:last-child) {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+}
+
+.stream-dual-panel .cm-content > .thought-end:last-child {
+  flex-grow: 1;
+}
+
+/* Keep blank separators editable at full line height while writing. */
+.stream-editor-pane .cm-editor:not(.cm-focused) .cm-line.thought-separator {
+  height: var(--separator-height);
+  line-height: var(--separator-height);
   overflow: hidden;
 }
 
@@ -2407,6 +2418,14 @@ h2 {
     display: block;
   }
 
+  /* Extend the label's tap target over the preview without intercepting swipes. */
+  .stream-dual-panel[data-preview] .stream-panel-reveal::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+  }
+
   .workspace-body--mobile .stream-dual-panel .cm-scroller {
     touch-action: manipulation;
   }
@@ -2424,7 +2443,7 @@ h2 {
 }
 
 .stream-panel-label {
-  margin: 0 0 3px;
+  margin: 0 0 7px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2757,10 +2776,17 @@ h2 {
 .editor-page-body {
   display: flex;
   flex-direction: column;
-  padding-top: 10px;
+  margin-top: 10px;
+  padding: 16px clamp(8px, 2vw, 16px);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--ink) 2%, var(--bg));
   box-sizing: border-box;
   min-height: max(180px, 32vh);
   min-height: max(180px, 40cqh);
+}
+
+[data-theme="dark"] .editor-page-body {
+  background: color-mix(in srgb, black 11%, var(--bg));
 }
 
 .editor-page-body>.markdown-editor {
@@ -2896,6 +2922,47 @@ h2 {
   min-width: 0;
 }
 
+.linked-refs-loading {
+  display: flex;
+  gap: 4px;
+  color: var(--muted);
+  animation: linked-refs-reveal 150ms ease-out 300ms backwards;
+}
+
+.linked-refs-loading span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .linked-refs-loading span {
+    animation: linked-refs-pulse 1.4s ease-in-out 300ms infinite backwards;
+  }
+
+  .linked-refs-loading span:nth-child(2) { animation-delay: 460ms; }
+  .linked-refs-loading span:nth-child(3) { animation-delay: 620ms; }
+
+  .linked-refs-panel[aria-busy="false"] :is(.linked-refs-count, .linked-refs-list) {
+    animation: linked-refs-reveal 150ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .linked-refs-loading { animation-duration: 0s; }
+}
+
+@keyframes linked-refs-reveal {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes linked-refs-pulse {
+  0%, 80%, 100% { opacity: 0.35; }
+  40% { opacity: 1; }
+}
+
 .linked-refs-empty {
   margin: 0;
   color: var(--muted);
@@ -3023,11 +3090,26 @@ h2 {
 .diary-editor-unlock {
   position: absolute;
   inset: 0;
+  display: grid;
+  place-items: center;
   width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
   cursor: pointer;
+}
+
+.diary-editor-unlock > svg {
+  visibility: hidden;
+}
+
+.diary-editor-unlock:focus-visible > svg {
+  visibility: visible;
+  box-sizing: content-box;
+  padding: 8px;
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--ink);
 }
 
 .diary-pin-control--entry {
@@ -3042,7 +3124,8 @@ h2 {
 .diary-pin-control--entry .diary-pin-form {
   position: absolute;
   inset-block-start: 50%;
-  inset-inline-start: 0;
+  inset-inline: 0;
+  margin-inline: auto;
   transform: translateY(-50%);
   width: min(100%, 7.5rem);
   box-shadow: var(--shadow);
@@ -3318,6 +3401,37 @@ code {
   padding: 0 6px;
 }
 
+.stream-editor-pane .markdown-editor {
+  --thought-bg: color-mix(in srgb, var(--ink) 4%, var(--bg));
+}
+
+[data-theme="dark"] .stream-editor-pane .markdown-editor {
+  --thought-bg: color-mix(in srgb, black 19%, var(--bg));
+}
+
+.markdown-editor .cm-line.thought-card {
+  padding-inline: 14px;
+  background: var(--thought-bg) padding-box;
+}
+
+.markdown-editor .cm-line.thought-start {
+  padding-top: 7px;
+  border-start-start-radius: 9px;
+  border-start-end-radius: 9px;
+}
+
+.markdown-editor .cm-line.thought-end {
+  padding-bottom: 7px;
+  border-end-start-radius: 9px;
+  border-end-end-radius: 9px;
+}
+
+.markdown-editor .cm-line.thought-gap {
+  border-top: 5px solid transparent;
+  border-top-left-radius: 9px 14px;
+  border-top-right-radius: 9px 14px;
+}
+
 .markdown-editor .cm-editor :is(.cm-header-1, .cm-header-2, .cm-header-3, .cm-header-4, .cm-header-5, .cm-header-6,
   .cm-strong, .cm-emphasis) {
   color: inherit;
@@ -3401,7 +3515,7 @@ code {
 }
 
 .markdown-editor .cm-focused:not([data-editor-idle]) .markdown-block-active {
-  background: var(--active-block-bg);
+  background-color: var(--active-block-bg);
 }
 
 .markdown-editor .markdown-block-active:not(.markdown-block-active + .markdown-block-active) {
@@ -3448,7 +3562,7 @@ code {
 }
 
 .markdown-editor--linked-ref .cm-content {
-  padding: 4px 0;
+  padding: 0;
 }
 
 .markdown-horizontal-rule {

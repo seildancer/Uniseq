@@ -38,6 +38,8 @@ function ReferenceSource({ title, stream, count, onOpen, children }) {
 
 export default function LinkedReferences({
   entries,
+  loading,
+  failed,
   pages,
   onNavigate,
   onReload,
@@ -69,16 +71,23 @@ export default function LinkedReferences({
   }, [entries, pagesById]);
 
   return (
-    <section className="linked-refs-panel">
+    <section className="linked-refs-panel" aria-busy={loading}>
       <div className="linked-refs-heading">
         <h2>Linked references</h2>
-        <span className="linked-refs-count">
+        {loading && (
+          <span className="linked-refs-loading" role="status" aria-label="Loading linked references">
+            <span /><span /><span />
+          </span>
+        )}
+        <span className="linked-refs-count" hidden={loading || failed}>
           {entries.length} {entries.length === 1 ? "mention" : "mentions"}
           {entries.length > 0 && ` · ${groupedEntries.length} ${groupedEntries.length === 1 ? "source" : "sources"}`}
         </span>
       </div>
       <div className="linked-refs-list">
-        {entries.length === 0 && (
+        {failed ? (
+          <p className="linked-refs-empty">Couldn’t load linked references.</p>
+        ) : !loading && entries.length === 0 && (
           <p className="linked-refs-empty">Mentions will appear here when you link to this page from another note.</p>
         )}
         {groupedEntries.map((group) => {

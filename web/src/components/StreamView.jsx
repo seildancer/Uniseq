@@ -10,6 +10,27 @@ import {
   streamPageId,
 } from "../utils/streamWorkspace.js";
 
+function StreamPanelRail({ label, streamNames, children }) {
+  const railRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        entry.target.toggleAttribute("data-preview", entry.intersectionRatio < 0.5);
+      }
+    }, { root: rail, threshold: 0.5 });
+    for (const panel of rail.children) observer.observe(panel);
+    return () => observer.disconnect();
+  }, [streamNames]);
+
+  return (
+    <div ref={railRef} className="stream-dual-pane" role="group" aria-label={label}>
+      {children}
+    </div>
+  );
+}
+
 export default function StreamView({
   isMobile = false,
   selectedDate,
@@ -343,7 +364,7 @@ export default function StreamView({
 
               <div className="stream-day-entry-body">
                 {isDual ? (
-                  <div className="stream-dual-pane" role="group" aria-label={formatDateLabel(dateName)}>
+                  <StreamPanelRail label={formatDateLabel(dateName)} streamNames={streamNames}>
                     {paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }) => (
                       <div
                         key={editorKey}
@@ -384,7 +405,7 @@ export default function StreamView({
                         </DiaryPrivacyEditor>
                       </div>
                     ))}
-                  </div>
+                  </StreamPanelRail>
                 ) : (
                   paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }) => (
                     <div

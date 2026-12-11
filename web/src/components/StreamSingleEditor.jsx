@@ -31,6 +31,7 @@ function BackedStreamEditor({
 
   return (
     <CodeMirrorMarkdownEditor
+      showCards
       documentKey={pageId}
       revision={revision}
       onSyncReload={onSyncReload}

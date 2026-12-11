@@ -4,8 +4,54 @@ import { history, undo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import { dedentNote, indentNote, noteMarkdownKeymap } from "../plugins/markdownKeymap.js";
-import { activeMarkdownBlock, toEditorBlockSpans } from "../plugins/markdownBlockHighlight.js";
+import { activeMarkdownBlock, thoughtCardLines, toEditorBlockSpans } from "../plugins/markdownBlockHighlight.js";
 import { preserveMarkdownLineEndings, readMarkdown, replaceExternalMarkdown } from "./codeMirrorMarkdown.js";
+
+test("an empty editor has one writable card without inserting text", () => {
+  const { doc } = EditorState.create();
+  const cards = thoughtCardLines(doc, []);
+  assert.equal(cards.size, 1);
+  assert.equal(cards.iter().value.spec.class, "thought-card thought-start thought-end thought-empty");
+  assert.equal(doc.length, 0);
+});
+
+test("the last card includes trailing blank lines without changing the note", () => {
+  for (const suffix of ["\n", "\n\n", "\n  \n"]) {
+    const { doc } = EditorState.create({ doc: "note" + suffix });
+    const cards = thoughtCardLines(doc, [{ from: 0, to: 5 }]);
+    const ends = [];
+    cards.between(0, doc.length, (from, _, line) => {
+      if (line.spec.class.includes("thought-end")) ends.push(from);
+    });
+    assert.deepEqual(ends, [doc.line(doc.lines).from]);
+    assert.equal(doc.toString(), "note" + suffix);
+  }
+});
+
+test("only blank lines between cards are compact separators", () => {
+  const { doc } = EditorState.create({ doc: "a\n\n\nb\ntext\nc" });
+  const cards = thoughtCardLines(doc, [{ from: 0, to: 1 }, { from: 4, to: 5 }, { from: 11, to: 12 }]);
+  const separators = [];
+  cards.between(0, doc.length, (from, _, line) => {
+    if (line.spec.class === "thought-separator") separators.push(from);
+  });
+  assert.deepEqual(separators, [2, 3]);
+});
+
+test("cards group child bullets and keep prose paragraphs together", () => {
+  const { doc } = EditorState.create({ doc: "- a\n  - b\n- c\ntext\n\nmore" });
+  const cards = thoughtCardLines(doc, [
+    { from: 0, to: 10 }, { from: 4, to: 10 }, { from: 10, to: 14 },
+    { from: 14, to: doc.length },
+  ]);
+  const classes = [];
+  cards.between(0, doc.length, (_, __, line) => classes.push(line.spec.class));
+  assert.deepEqual(classes, [
+    "thought-card thought-start", "thought-card thought-end",
+    "thought-card thought-start thought-end thought-gap",
+    "thought-card thought-start thought-gap", "thought-card", "thought-card thought-end",
+  ]);
+});
 
 function editor(doc) {
   const view = {

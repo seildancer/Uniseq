@@ -1,4 +1,4 @@
-import { StateEffect, StateField } from "@codemirror/state";
+import { Facet, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -36,6 +36,55 @@ export function activeMarkdownBlock(spans, position, length, atLineEnd = false) 
     && (position < to || (position === to && (position === length || atLineEnd))));
 }
 
+const cardsEnabled = Facet.define({ combine: values => values.includes(true) });
+
+export function thoughtCardLines(doc, spans) {
+  if (!doc.length) {
+    return Decoration.set([Decoration.line({ class: "thought-card thought-start thought-end thought-empty" }).range(0)]);
+  }
+  const lines = [];
+  let end = -1;
+  let previous = 0;
+  for (const { from, to } of spans) {
+    // Parent spans precede and contain all their descendants.
+    if (from < end || to <= from) continue;
+    end = to;
+    const first = doc.lineAt(from).number;
+    let last = doc.lineAt(to - 1).number;
+    if (first <= previous) continue;
+    if (previous && first > previous + 1 && !doc.sliceString(doc.line(previous).to, doc.line(first).from).trim()) {
+      const separator = Decoration.line({
+        class: "thought-separator",
+        attributes: { style: `--separator-height: ${5 / (first - previous - 1)}px` },
+      });
+      for (let n = previous + 1; n < first; n++) {
+        lines.push(separator.range(doc.line(n).from));
+      }
+    }
+    // CodeMirror lays out a line after a final newline. Keep trailing blank
+    // lines inside the last card so its edge aligns with the opposite pane.
+    if (last < doc.lines && to >= spans[spans.length - 1].to
+      && !doc.sliceString(doc.line(last).to).trim()) {
+      last = doc.lines;
+    }
+    for (let n = first; n <= last; n++) {
+      let cls = "thought-card";
+      if (n === first) cls += " thought-start";
+      if (n === last) cls += " thought-end";
+      if (n === first && previous && previous + 1 === first) cls += " thought-gap";
+      lines.push(Decoration.line({ class: cls }).range(doc.line(n).from));
+    }
+    previous = last;
+  }
+  return Decoration.set(lines);
+}
+
+export const thoughtCards = [
+  cardsEnabled.of(true),
+  EditorView.decorations.compute([spansField, "doc"], state =>
+    thoughtCardLines(state.doc, state.field(spansField))),
+];
+
 const activeLine = Decoration.line({ class: "markdown-block-active" });
 const blockDecorations = EditorView.decorations.compute([spansField, "selection"], (state) => {
   const position = state.selection.main.head;
@@ -65,7 +114,8 @@ const readBlockSpans = ViewPlugin.fromClass(class {
 
   async refresh(view) {
     const doc = view.state.doc;
-    if (this.pending || !view.hasFocus || this.requestedDoc === doc) return;
+    if (this.pending || this.requestedDoc === doc) return;
+    if (!view.hasFocus && !view.state.facet(cardsEnabled)) return;
     this.pending = true;
     this.requestedDoc = doc;
     try {

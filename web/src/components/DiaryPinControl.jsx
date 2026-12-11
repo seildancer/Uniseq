@@ -272,7 +272,7 @@ export default function DiaryPinControl({ privacy, variant, onUnlock }) {
         aria-expanded={Boolean(active)}
         onClick={() => flushSync(open)}
       >
-        {sidebar ? <DiaryLockIcon /> : null}
+        {sidebar || !displayed ? <DiaryLockIcon /> : null}
       </button>
       {displayed ? (
         <DiaryPinInput

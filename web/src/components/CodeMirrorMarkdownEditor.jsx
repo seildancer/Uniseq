@@ -13,12 +13,13 @@ import { WorkspaceContext } from "../WorkspaceContext.js";
 import { trackEditorActivity } from "../utils/editorActivity.js";
 import { externalMarkdownChange, preserveMarkdownLineEndings, readMarkdown, replaceExternalMarkdown } from "../utils/codeMirrorMarkdown";
 import { pageMatchesRefText } from "../utils/pageRefs";
-import { markdownBlockHighlight } from "../plugins/markdownBlockHighlight";
+import { markdownBlockHighlight, thoughtCards } from "../plugins/markdownBlockHighlight";
 import { markdownExtras } from "../plugins/markdownExtras";
 import { noteMarkdownKeymap } from "../plugins/markdownKeymap";
 
 export default function CodeMirrorMarkdownEditor({
   documentKey,
+  showCards = false,
   syncPageId = documentKey,
   revision,
   onSyncReload,
@@ -79,6 +80,7 @@ export default function CodeMirrorMarkdownEditor({
           livePreviewPlugin, markdownStylePlugin, editorTheme, tableField,
           linkPlugin({ onWikiLinkClick: openPage }),
           markdownExtras(workspaceRoot, openPage), markdownBlockHighlight,
+          showCards ? thoughtCards : [],
           EditorView.domEventHandlers({
             beforeinput(_event, view) {
               return view.state.readOnly;
@@ -223,7 +225,7 @@ export default function CodeMirrorMarkdownEditor({
       if (editorGetRef) editorGetRef.current = null;
       if (focusEditorRef) focusEditorRef.current = null;
     };
-  }, [documentKey, syncPageId, workspaceRoot, editorGetRef, focusEditorRef, flushRef]);
+  }, [documentKey, syncPageId, workspaceRoot, editorGetRef, focusEditorRef, flushRef, showCards]);
 
   return (
     <AutocompleteEditor

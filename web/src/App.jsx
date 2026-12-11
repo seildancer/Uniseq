@@ -878,7 +878,7 @@ export default function App() {
   const [streamReloads, setStreamReloads] = useState(EMPTY_STREAM_RELOADS);
   const [selectedPageText, setSelectedPageText] = useState("");
   const [selectedPageRevision, setSelectedPageRevision] = useState(null);
-  const [linkedRefs, setLinkedRefs] = useState([]);
+  const [referenceResult, setReferenceResult] = useState(null);
   const [aiChat, setAiChat] = useState(() => (
     createClosedAiChatState("", readStoredAiChatModel())
   ));
@@ -926,6 +926,8 @@ export default function App() {
   }, [aiChat.apiKey, aiModelRefresh]);
   const aiChatModel = resolveAiChatModel(aiChat.model, aiChatModels ?? []);
   const [loadedPageId, setLoadedPageId] = useState(null);
+  const currentReferences = referenceResult?.pageId === loadedPageId ? referenceResult : null;
+  const linkedRefs = currentReferences?.entries ?? [];
   const [startupError, setStartupError] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -1808,7 +1810,7 @@ export default function App() {
     if (!pageId) {
       setSelectedPageText("");
       setSelectedPageRevision(null);
-      setLinkedRefs([]);
+      setReferenceResult(null);
       return;
     }
 
@@ -1834,14 +1836,23 @@ export default function App() {
 
   async function loadPageLinkedRefs(pageId, commit = (update) => update()) {
     if (!pageId) {
-      setLinkedRefs([]);
+      setReferenceResult(null);
       return;
     }
 
     const seq = ++loadLinkedRefsSeqRef.current;
-    const refs = await invoke("page_linked_refs", { pageId });
-    if (seq === loadLinkedRefsSeqRef.current) {
-      commit(() => setLinkedRefs(refs));
+    try {
+      const entries = await invoke("page_linked_refs", { pageId });
+      if (seq === loadLinkedRefsSeqRef.current) {
+        commit(() => setReferenceResult({ pageId, entries }));
+      }
+    } catch (error) {
+      if (seq === loadLinkedRefsSeqRef.current) {
+        commit(() => setReferenceResult(previous =>
+          previous?.pageId === pageId ? previous : { pageId, failed: true }
+        ));
+      }
+      throw error;
     }
   }
 
@@ -1864,7 +1875,7 @@ export default function App() {
             );
             setSelectedPageText("");
             setSelectedPageRevision(null);
-            setLinkedRefs([]);
+            setReferenceResult(null);
             setLoadedPageId(null);
             showNotice("The page was deleted during sync.", "synced_page_removed");
           });
@@ -1924,7 +1935,7 @@ export default function App() {
     setStreamReloads(EMPTY_STREAM_RELOADS);
     setSelectedPageText("");
     setSelectedPageRevision(null);
-    setLinkedRefs([]);
+    setReferenceResult(null);
     setLoadedPageId(null);
     const lists = await loadWorkspaceLists();
     if (!lists) return false;
@@ -2295,7 +2306,7 @@ export default function App() {
     setStreamReloads(EMPTY_STREAM_RELOADS);
     setSelectedPageText("");
     setSelectedPageRevision(null);
-    setLinkedRefs([]);
+    setReferenceResult(null);
     setLoadedPageId(null);
     setSyncStatus(null);
     setSyncConflictDetail(null);
@@ -4092,7 +4103,7 @@ export default function App() {
       if (removedPageIds.has(loadedPageIdRef.current)) {
         setSelectedPageText("");
         setSelectedPageRevision(null);
-        setLinkedRefs([]);
+        setReferenceResult(null);
         setLoadedPageId(null);
       }
     });
@@ -4662,6 +4673,8 @@ export default function App() {
                           {loadedPageIsRegular ? (
                             <LinkedReferences
                               entries={linkedRefs}
+                              loading={!currentReferences}
+                              failed={currentReferences?.failed}
                               pages={pages}
                               diaryPrivacy={diaryPrivacy}
                               onNavigate={handleNavigateToPageId}
