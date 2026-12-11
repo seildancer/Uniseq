@@ -619,7 +619,7 @@ export default function StreamWorkspace({
           {panelChrome(breadcrumbItemsForStreamSelection(streamSelection))}
           <div className="stream-panel-body">
             {streamSelection.kind === "stream_dual" && (
-              <Scratchpad key={workspaceRoot} onError={onError} />
+              <Scratchpad key={workspaceRoot} isMobile={isMobile} onError={onError} />
             )}
             <div
               ref={editorScrollRef}
