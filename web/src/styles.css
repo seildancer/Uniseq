@@ -378,7 +378,7 @@ h2 {
 
 .sync-indicator {
   padding: 4px 8px;
-  color: var(--muted);
+  color: color-mix(in srgb, var(--muted) 91%, var(--bg));
   font-size: 0.8rem;
   white-space: nowrap;
 }
