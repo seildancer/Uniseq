@@ -54,6 +54,25 @@ test("editing text preserves existing CRLF and mixed line endings", () => {
   assert.equal(readMarkdown(view.state), source);
 });
 
+test("replacing selected Markdown with clipboard source leaves legacy syntax untouched", () => {
+  const source = [
+    String.raw`\# Literal heading`,
+    String.raw`\- Literal list item`,
+    "&#x20; &#x9; #Page",
+    "A hard break\\",
+    "second line",
+    "",
+    "- An actual list item",
+    "",
+  ].join("\n");
+  const view = editor(source);
+  view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+  const { from, to } = view.state.selection.main;
+  const clipboardSource = view.state.sliceDoc(from, to);
+  view.dispatch({ changes: { from, to, insert: clipboardSource }, userEvent: "input.paste" });
+  assert.equal(readMarkdown(view.state), source);
+});
+
 test("external reload retains source line endings and the next input uses that convention", () => {
   const view = editor("old\n");
   replaceExternalMarkdown(view, "A\r\n\r\n\r\nB");

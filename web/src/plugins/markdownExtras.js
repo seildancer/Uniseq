@@ -5,6 +5,7 @@ import { isMarkdownCodeAt } from "../utils/autocompleteCodeGuards";
 
 const imageSizePattern = /^\{:height (\d+), :width (\d+)\}/;
 
+const sourceMarker = Decoration.replace({});
 const listMarker = Decoration.mark({ class: "markdown-list-marker" });
 const headingMarkerOnly = Decoration.line({ class: "markdown-heading-marker-only" });
 const codeLine = Decoration.line({ class: "markdown-code-line" });
@@ -13,6 +14,39 @@ const blockLineStyles = new Map([
   ["CodeBlock", codeLine],
   ["FencedCode", codeLine],
 ]);
+
+class WhitespaceEntity extends WidgetType {
+  constructor(character) {
+    super();
+    this.character = character;
+  }
+
+  eq(other) {
+    return this.character === other.character;
+  }
+
+  toDOM() {
+    const span = document.createElement("span");
+    span.textContent = this.character;
+    return span;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
+const whitespaceEntities = new Map([
+  [9, Decoration.replace({ widget: new WhitespaceEntity("\t") })],
+  [32, Decoration.replace({ widget: new WhitespaceEntity(" ") })],
+]);
+
+function whitespaceEntityDecoration(source) {
+  const match = /^&#(?:x([\da-f]{1,6})|(\d{1,7}));$/i.exec(source);
+  if (!match) return undefined;
+  const [, hex, decimal] = match;
+  return whitespaceEntities.get(hex ? Number.parseInt(hex, 16) : Number(decimal));
+}
 
 class HorizontalRule extends WidgetType {
   toDOM() {
@@ -166,6 +200,12 @@ function buildDecorations(view, workspaceRoot) {
           }
         } else if (name.startsWith("ATXHeading") && /^#{1,6}[ \t]*$/.test(state.sliceDoc(from, to))) {
           ranges.push(headingMarkerOnly.range(state.doc.lineAt(from).from));
+        } else if (name === "Entity" && !touches(from, to)) {
+          const decoration = whitespaceEntityDecoration(state.sliceDoc(from, to));
+          if (decoration) ranges.push(decoration.range(from, to));
+        } else if ((name === "Escape" || name === "HardBreak")
+          && !touches(from, to) && state.sliceDoc(from, from + 1) === "\\") {
+          ranges.push(sourceMarker.range(from, from + 1));
         } else if (name === "HorizontalRule" && !touches(from, to)) {
           ranges.push(Decoration.replace({ widget: new HorizontalRule() }).range(from, to));
         } else if (name === "TaskMarker" && !touches(from, to)) {
