@@ -57,6 +57,7 @@ import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
 import { coerceSyncProgress, createSyncProgressStore } from "./utils/syncProgress.js";
 import { resolveRemoteWorkspaceSelection, retainRemoteWorkspaceSelection } from "./utils/remoteWorkspace.js";
 import { attachTouchDragListeners, startLongPressTouchDrag } from "./utils/touchDrag.js";
+import { readWorkspaceNavigation, writeWorkspaceNavigation } from "./utils/workspaceNavigation.js";
 
 const INITIAL_CREATE_STATE = {
   parentPath: "",
@@ -858,6 +859,8 @@ export default function App() {
   });
   const [mode, setMode] = useState("booting");
   const [workspace, setWorkspace] = useState(null);
+  const workspaceSessionRef = useRef(0);
+  const workspaceRoot = workspace?.root_path;
   const [pages, setPages] = useState([]);
   const [pageOrderByParent, setPageOrderByParent] = useState({});
   const [streamNames, setStreamNames] = useState([]);
@@ -867,6 +870,7 @@ export default function App() {
     () => localStorage.getItem(HIDE_EMPTY_STREAM_DATES_STORAGE_KEY) === "true",
   );
   const [selectionHistoryState, setSelectionHistoryState] = useState(() => ({
+    rootPath: null,
     entries: [defaultStreamSelection()],
     index: 0,
   }));
@@ -1130,8 +1134,9 @@ export default function App() {
     return left.streamName === right.streamName && left.dateName === right.dateName;
   }
 
-  function resetSelectionHistory(nextSelection) {
+  function resetSelectionHistory(nextSelection, rootPath = null) {
     setSelectionHistoryState({
+      rootPath,
       entries: [nextSelection],
       index: 0,
     });
@@ -1147,6 +1152,7 @@ export default function App() {
       const entries = current.entries.slice(0, current.index + 1);
       entries.push(nextSelection);
       return {
+        ...current,
         entries,
         index: entries.length - 1,
       };
@@ -1166,6 +1172,7 @@ export default function App() {
       const entries = [...current.entries];
       entries[current.index] = nextSelection;
       return {
+        ...current,
         entries,
         index: current.index,
       };
@@ -1198,12 +1205,14 @@ export default function App() {
 
       if (entries.length === 0) {
         return {
+          ...current,
           entries: [fallbackSelection],
           index: 0,
         };
       }
 
       return {
+        ...current,
         entries,
         index: Math.min(Math.max(index, 0), entries.length - 1),
       };
@@ -1769,16 +1778,19 @@ export default function App() {
   }
 
   async function loadWorkspaceLists(commit = (update) => update()) {
+    const workspaceSession = workspaceSessionRef.current;
     const [allPages, allStreamNames, order] = await Promise.all([
       invoke("all_pages"),
       invoke("all_streams"),
       invoke("page_order"),
     ]);
+    if (workspaceSession !== workspaceSessionRef.current) return null;
     commit(() => {
       setPages(allPages);
       setStreamNames(allStreamNames);
       setPageOrderByParent(order.sibling_order_by_parent ?? {});
     });
+    return { allPages, allStreamNames };
   }
 
   function openSearchResult(result) {
@@ -1894,25 +1906,37 @@ export default function App() {
   }
 
   function setActiveWorkspace(nextWorkspace) {
+    workspaceSessionRef.current += 1;
+    loadPageContentSeqRef.current += 1;
+    loadLinkedRefsSeqRef.current += 1;
     setWorkspace(nextWorkspace);
     setExpandedPageIds(readExpandedPageIds(nextWorkspace?.root_path));
   }
 
-  async function openWorkspaceRoot(rootPath, { showStartupSyncStatus = false } = {}) {
+  async function openWorkspaceRoot(rootPath, options) {
     const openedWorkspace = await invoke("open_workspace", { rootPath });
+    return activateOpenedWorkspace(openedWorkspace, options);
+  }
+
+  async function activateOpenedWorkspace(openedWorkspace, { showStartupSyncStatus = false } = {}) {
     setActiveWorkspace(openedWorkspace);
-    resetSelectionHistory(defaultStreamSelection());
-    setLastStreamDate(todayDateName());
+    const workspaceSession = workspaceSessionRef.current;
     setStreamReloads(EMPTY_STREAM_RELOADS);
     setSelectedPageText("");
     setSelectedPageRevision(null);
     setLinkedRefs([]);
     setLoadedPageId(null);
-    await loadWorkspaceLists();
-    const status = await loadSyncStatus().catch(() => {
-      setSyncStatus(null);
-      return null;
-    });
+    const lists = await loadWorkspaceLists();
+    if (!lists) return false;
+    const status = await invoke("sync_status").catch(() => null);
+    if (workspaceSession !== workspaceSessionRef.current) return false;
+    setSyncStatus(status);
+    const navigation = readWorkspaceNavigation(
+      localStorage, openedWorkspace.root_path, lists.allPages, lists.allStreamNames, defaultStreamSelection(),
+    );
+    resetSelectionHistory(navigation.selection, openedWorkspace.root_path);
+    setLastStreamDate(navigation.lastStreamDate);
+    setStartupError(null);
     if (showStartupSyncStatus) {
       if (status?.enabled && startupSyncRootRef.current) {
         setForegroundSync("startup");
@@ -1921,6 +1945,7 @@ export default function App() {
       }
     }
     setMode("workspace");
+    return true;
   }
 
   async function loadSyncStatus() {
@@ -1935,18 +1960,7 @@ export default function App() {
 
     try {
       const openedWorkspace = await invoke("open_or_create_default_workspace");
-      setActiveWorkspace(openedWorkspace);
-      resetSelectionHistory(defaultStreamSelection());
-      setLastStreamDate(todayDateName());
-      setStreamReloads(EMPTY_STREAM_RELOADS);
-      setSelectedPageText("");
-      setSelectedPageRevision(null);
-      setLinkedRefs([]);
-      setLoadedPageId(null);
-      await loadWorkspaceLists();
-      await loadSyncStatus().catch(() => setSyncStatus(null));
-      setStartupError(null);
-      setMode("workspace");
+      await activateOpenedWorkspace(openedWorkspace);
     } catch (error) {
       setActionError(normalizeError(error));
     } finally {
@@ -1962,18 +1976,7 @@ export default function App() {
     setActionError(null);
     try {
       const openedWorkspace = await invoke("open_icloud_workspace", { folderName: name });
-      setActiveWorkspace(openedWorkspace);
-      resetSelectionHistory(defaultStreamSelection());
-      setLastStreamDate(todayDateName());
-      setStreamReloads(EMPTY_STREAM_RELOADS);
-      setSelectedPageText("");
-      setSelectedPageRevision(null);
-      setLinkedRefs([]);
-      setLoadedPageId(null);
-      await loadWorkspaceLists();
-      await loadSyncStatus().catch(() => setSyncStatus(null));
-      setStartupError(null);
-      setMode("workspace");
+      await activateOpenedWorkspace(openedWorkspace);
     } catch (error) {
       setActionError(normalizeError(error));
     } finally {
@@ -2064,18 +2067,7 @@ export default function App() {
         parentPath: createState.parentPath,
         folderName: createState.folderName,
       });
-      setActiveWorkspace(openedWorkspace);
-      resetSelectionHistory(defaultStreamSelection());
-      setLastStreamDate(todayDateName());
-      setStreamReloads(EMPTY_STREAM_RELOADS);
-      setSelectedPageText("");
-      setSelectedPageRevision(null);
-      setLinkedRefs([]);
-      setLoadedPageId(null);
-      await loadWorkspaceLists();
-      await loadSyncStatus().catch(() => setSyncStatus(null));
-      setStartupError(null);
-      setMode("workspace");
+      await activateOpenedWorkspace(openedWorkspace);
     } catch (error) {
       setActionError(normalizeError(error));
     } finally {
@@ -2127,19 +2119,7 @@ export default function App() {
           localRootPath,
         });
       }
-      setActiveWorkspace(openedWorkspace);
-      resetSelectionHistory(defaultStreamSelection());
-      setLastStreamDate(todayDateName());
-      setStreamReloads(EMPTY_STREAM_RELOADS);
-      setSelectedPageText("");
-      setSelectedPageRevision(null);
-      setLinkedRefs([]);
-      setLoadedPageId(null);
-      await loadWorkspaceLists();
-      await loadSyncStatus().catch(() => setSyncStatus(null));
-      setStartupError(null);
-      setMode("workspace");
-      return true;
+      return await activateOpenedWorkspace(openedWorkspace);
     } catch (error) {
       console.error("[uniseq] remote workspace open failed", error);
       setActionError(normalizeError(error));
@@ -4018,6 +3998,11 @@ export default function App() {
     };
   }, [mode, busyAction]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useLayoutEffect(() => {
+    if (mode !== "workspace" || !workspaceRoot || selectionHistoryState.rootPath !== workspaceRoot) return;
+    writeWorkspaceNavigation(localStorage, workspaceRoot, selection, lastStreamDate);
+  }, [mode, workspaceRoot, selectionHistoryState.rootPath, selection, lastStreamDate]);
+
   // Auto-select the first page when the page list changes.
   // Depends on `pages` (state, stable reference), not `regularPages` (computed, new ref every render).
   useEffect(() => {
@@ -4053,20 +4038,27 @@ export default function App() {
     void refreshAiChatSessions();
   }, [mode, workspace?.root_path]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load blocks when the selected page changes.
-  // `selectedPageId` is a string ??React compares it by value, so this fires exactly once per navigation.
+  // Load the selected page and keep its result scoped to the current navigation.
   useEffect(() => {
     if (mode !== "workspace" || !selectedPageId) {
       return;
     }
 
+    const workspaceSession = workspaceSessionRef.current;
+    let active = true;
+    const commit = (update) => {
+      if (active && workspaceSession === workspaceSessionRef.current && selectedPageIdRef.current === selectedPageId) update();
+    };
+
     Promise.all([
-      loadPageContent(selectedPageId),
-      loadPageLinkedRefs(selectedPageId),
-    ]).catch((error) => {
-      setActionError(normalizeError(error));
-    });
-  }, [mode, selectedPageId]);
+      loadPageContent(selectedPageId, commit),
+      loadPageLinkedRefs(selectedPageId, commit),
+    ]).catch((error) => commit(() => setActionError(normalizeError(error))));
+
+    return () => {
+      active = false;
+    };
+  }, [mode, workspaceRoot, selectedPageId]);
 
   const refreshWorkspaceEventsRef = useRef(null);
   refreshWorkspaceEventsRef.current = async (events, isActive) => {
@@ -4122,7 +4114,6 @@ export default function App() {
   };
 
   // Apply each batch before draining again so a large pull cannot queue overlapping refreshes.
-  const workspaceRoot = workspace?.root_path;
   useEffect(() => {
     if (mode !== "workspace" || !workspaceRoot) return;
     const root = workspaceRoot.replaceAll("\\", "/");
