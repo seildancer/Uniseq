@@ -515,8 +515,8 @@ export default function AiChatPanel({
         aria-label={view === "chat" ? "AI chat" : undefined}
         aria-labelledby={view !== "chat" ? "ai-chat-title" : undefined}
       >
-        <div className="ai-chat-window-row" onMouseDown={onWindowDrag} aria-hidden="true" />
-        <header className="ai-chat-header">
+        <header className="ai-chat-header" onMouseDown={onWindowDrag}>
+          {view === "chat" && <IconButton icon="back" label="Back to notes" onClick={onClose} />}
           {view !== "chat" && (
             <>
               <IconButton icon="back" label="Back to chat" onClick={returnToChat} />

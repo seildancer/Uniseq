@@ -42,7 +42,7 @@ export default function EditorBreadcrumb({ items }) {
       {items.map((item, index) => (
         <span key={`${item}-${index}`} className="editor-breadcrumb-item">
           {index > 0 ? <span className="editor-breadcrumb-separator" aria-hidden="true">›</span> : null}
-          <span>{item}</span>
+          <span title={item}>{index === 0 ? item.charAt(0).toUpperCase() + item.slice(1) : item}</span>
         </span>
       ))}
     </div>

@@ -1719,26 +1719,30 @@ export default function App() {
                 <span className="window-control-button-label">Empty</span>
               </button>
             ) : null}
-            <button
-              className="window-control-button"
-              type="button"
-              aria-label="Go back"
-              title="Go back"
-              disabled={!canNavigateBack}
-              onClick={handleNavigateBack}
-            >
-              <WindowBackIcon />
-            </button>
-            <button
-              className="window-control-button"
-              type="button"
-              aria-label="Go forward"
-              title="Go forward"
-              disabled={!canNavigateForward}
-              onClick={handleNavigateForward}
-            >
-              <WindowForwardIcon />
-            </button>
+            {(canNavigateBack || canNavigateForward) && (
+              <div className="note-navigation">
+                <button
+                  className="window-control-button"
+                  type="button"
+                  aria-label="Go back"
+                  title="Go back"
+                  disabled={!canNavigateBack}
+                  onClick={handleNavigateBack}
+                >
+                  <WindowBackIcon />
+                </button>
+                <button
+                  className="window-control-button"
+                  type="button"
+                  aria-label="Go forward"
+                  title="Go forward"
+                  disabled={!canNavigateForward}
+                  onClick={handleNavigateForward}
+                >
+                  <WindowForwardIcon />
+                </button>
+              </div>
+            )}
           </>
         ) : null}
         {showAiToggle && (
@@ -4293,14 +4297,15 @@ export default function App() {
       );
     }
 
-    function renderSidebarToggleControl({ className = "", disabled = false } = {}) {
+    function renderSidebarToggleControl() {
       return (
         <button
-          className={`window-control-button workspace-sidebar-control-button workspace-sidebar-toggle-button${className ? ` ${className}` : ""}`}
+          className="window-control-button workspace-sidebar-control-button"
+          aria-expanded={!sidebarCollapsed}
+          aria-controls="workspace-sidebar"
           type="button"
           aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
           title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          disabled={disabled}
           onClick={() => handleSetSidebarCollapsed(!sidebarCollapsed)}
         >
           <svg className="workspace-sidebar-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -4316,101 +4321,96 @@ export default function App() {
       );
     }
 
-    const sidebarChrome = (
-      <div className="workspace-sidebar-chrome" onMouseDown={handleWindowDragMouseDown}>
-        <div className="workspace-sidebar-controls" data-no-window-drag="true">
-          {renderSidebarToggleControl()}
-          <div className="topbar-menu" ref={menuRef} data-no-window-drag="true">
+    const sidebarSettings = (
+      <div className="topbar-menu sidebar-settings" ref={menuRef} data-no-window-drag="true">
+        <button
+          className="window-control-button workspace-sidebar-control-button sidebar-settings-button"
+          type="button"
+          aria-label="Settings"
+          aria-expanded={menuOpen}
+          title="Settings"
+          onClick={() => {
+            setMenuOpen((open) => !open);
+          }}
+        >
+          <svg
+            className="workspace-sidebar-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+            />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          Settings
+        </button>
+        {menuOpen && (
+          <div className="topbar-settings">
+            <div className="settings-group-label">Workspace</div>
+            <button className="topbar-menu-item" type="button" onClick={openInfoModal}>
+              Workspace info
+            </button>
             <button
-              className="window-control-button workspace-sidebar-control-button"
+              className="topbar-menu-item"
               type="button"
-              aria-label="Settings"
-              aria-expanded={menuOpen}
-              title="Settings"
+              disabled={foregroundSync === "manual"}
               onClick={() => {
-                setMenuOpen((open) => !open);
+                handleSyncControlClick();
+                setMenuOpen(false);
               }}
             >
-              <svg
-                className="workspace-sidebar-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path
-                  d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
-                />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
+              Sync
             </button>
-            {menuOpen && (
-              <div className="topbar-settings">
-                <div className="settings-group-label">Workspace</div>
-                <button className="topbar-menu-item" type="button" onClick={openInfoModal}>
-                  Workspace info
-                </button>
-                <button
-                  className="topbar-menu-item"
-                  type="button"
-                  disabled={foregroundSync === "manual"}
-                  onClick={() => {
-                    handleSyncControlClick();
-                    setMenuOpen(false);
-                  }}
-                >
-                  Sync
-                </button>
-                <button
-                  className="topbar-menu-item"
-                  type="button"
-                  disabled={busyAction === "find-empty" || busyAction === "remove-empty"}
-                  onClick={() => void openRemoveEmptyModal()}
-                >
-                  {busyAction === "find-empty" ? "Checking..." : "Remove empty files"}
-                </button>
-                <div className="topbar-menu-divider" />
-                <div className="settings-group-label">Preferences</div>
-                <button
-                  className="topbar-menu-item settings-theme-row"
-                  type="button"
-                  role="switch"
-                  aria-checked={darkMode}
-                  onClick={() => setDarkMode((enabled) => !enabled)}
-                >
-                  Dark mode
-                  <span className="settings-switch" aria-hidden="true" />
-                </button>
-                <button
-                  className="topbar-menu-item"
-                  type="button"
-                  onClick={() => {
-                    diaryPrivacy.lockDiary();
-                    setMenuOpen(false);
-                    setModal({ type: "reset_diary_pin" });
-                  }}
-                >
-                  Reset diary PIN
-                </button>
-                <div className="topbar-menu-divider"></div>
-                <button
-                  className="topbar-menu-item topbar-menu-item--danger"
-                  type="button"
-                  onClick={() => {
-                    void handleCloseWorkspace();
-                    setMenuOpen(false);
-                  }}
-                >
-                  Close workspace
-                </button>
-              </div>
-            )}
+            <button
+              className="topbar-menu-item"
+              type="button"
+              disabled={busyAction === "find-empty" || busyAction === "remove-empty"}
+              onClick={() => void openRemoveEmptyModal()}
+            >
+              {busyAction === "find-empty" ? "Checking..." : "Remove empty files"}
+            </button>
+            <div className="topbar-menu-divider" />
+            <div className="settings-group-label">Preferences</div>
+            <button
+              className="topbar-menu-item settings-theme-row"
+              type="button"
+              role="switch"
+              aria-checked={darkMode}
+              onClick={() => setDarkMode((enabled) => !enabled)}
+            >
+              Dark mode
+              <span className="settings-switch" aria-hidden="true" />
+            </button>
+            <button
+              className="topbar-menu-item"
+              type="button"
+              onClick={() => {
+                diaryPrivacy.lockDiary();
+                setMenuOpen(false);
+                setModal({ type: "reset_diary_pin" });
+              }}
+            >
+              Reset diary PIN
+            </button>
+            <div className="topbar-menu-divider"></div>
+            <button
+              className="topbar-menu-item topbar-menu-item--danger"
+              type="button"
+              onClick={() => {
+                void handleCloseWorkspace();
+                setMenuOpen(false);
+              }}
+            >
+              Close workspace
+            </button>
           </div>
-          {(isMobile || !sidebarCollapsed) && renderSearchControl()}
-        </div>
+        )}
       </div>
     );
 
@@ -4418,14 +4418,9 @@ export default function App() {
       return (
         <div className={isMobile || !aiChat.isOpen ? "editor-panel-chrome editor-panel-chrome--reserve-corner" : "editor-panel-chrome"} onMouseDown={handleWindowDragMouseDown}>
           <div className="editor-panel-chrome-main">
-            {isMobile ? (
-              renderSidebarToggleControl({
-                className: "editor-panel-sidebar-toggle",
-                disabled: !sidebarCollapsed,
-              })
-            ) : null}
-            {sidebarCollapsed && renderSearchControl()}
-            <EditorBreadcrumb items={breadcrumbItems} />
+            {(sidebarCollapsed || isMobile || breadcrumbItems.length > 1) && (
+              <EditorBreadcrumb items={breadcrumbItems} />
+            )}
             <div className="editor-panel-drag-region" />
           </div>
           {renderWindowControls({ nativeButtons: false })}
@@ -4438,7 +4433,7 @@ export default function App() {
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
           <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
           <div className={`workspace-corner-controls${showDesktopWindowControls ? " workspace-corner-controls--native" : ""}${aiChat.isOpen ? " workspace-corner-controls--chat-open" : ""}`}>
-            {renderWindowControls({ showWorkspaceControls: false, showAiToggle: true })}
+            {renderWindowControls({ showWorkspaceControls: false, showAiToggle: !aiChat.isOpen })}
           </div>
           <section className="workspace-shell">
             <div className={`workspace-notifications${isKeyboardVisible ? " workspace-notifications--keyboard-visible" : ""}`}>
@@ -4497,6 +4492,10 @@ export default function App() {
                   <div className="mobile-panel-backdrop mobile-panel-backdrop--chat" aria-hidden="true" />
                 </>
               )}
+              <div className="workspace-sidebar-controls" data-no-window-drag="true">
+                {renderSidebarToggleControl()}
+                {renderSearchControl()}
+              </div>
               <StreamWorkspace
                 streamSelection={streamSelection}
                 selectedStreamDate={selectedStreamDate}
@@ -4514,8 +4513,8 @@ export default function App() {
                   setSidebarWidth(width);
                 }}
                 sidebarCollapsed={sidebarCollapsed}
-                sidebarChrome={sidebarChrome}
-                sidebarCollapsedToggle={renderSidebarToggleControl()}
+                onWindowDrag={handleWindowDragMouseDown}
+                sidebarSettings={sidebarSettings}
                 panelChrome={renderPanelChrome}
                 pageSidebarContent={
                   <div className="sidebar-section sidebar-section--pages">

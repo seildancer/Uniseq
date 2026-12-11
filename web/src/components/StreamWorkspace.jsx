@@ -32,8 +32,8 @@ export default function StreamWorkspace({
   hideEmptyDates,
   onSidebarWidthChange,
   sidebarCollapsed,
-  sidebarChrome,
-  sidebarCollapsedToggle,
+  onWindowDrag,
+  sidebarSettings,
   pageSidebarContent,
   fallbackEditor,
   editorInert,
@@ -409,15 +409,15 @@ export default function StreamWorkspace({
 
   return (
     <>
-      {!isMobile && sidebarCollapsed ? <div className="workspace-sidebar-toggle">{sidebarCollapsedToggle}</div> : null}
       <aside
+        id="workspace-sidebar"
         ref={sidebarRef}
         className={`workspace-sidebar${sidebarCollapsed ? " workspace-sidebar--collapsed" : ""}`}
-        inert={isMobile && sidebarCollapsed ? "" : undefined}
+        inert={sidebarCollapsed ? "" : undefined}
       >
         {isMobile && <MobilePanelGradient />}
         <div className="workspace-sidebar-surface">
-          {sidebarChrome}
+          <div className="workspace-sidebar-chrome" onMouseDown={onWindowDrag} />
           <div className="sidebar-content">
             <div className="sidebar-section sidebar-section--streams">
               <div className="section-heading">
@@ -606,6 +606,7 @@ export default function StreamWorkspace({
           </div>
           {pageSidebarContent}
         </div>
+          {sidebarSettings}
         </div>
       </aside>
 
