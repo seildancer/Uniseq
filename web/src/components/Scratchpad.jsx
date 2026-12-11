@@ -8,11 +8,11 @@ import { trackEditorActivity } from "../utils/editorActivity.js";
 
 const HEIGHT_KEY = "scratchpadHeight";
 const MIN_HEIGHT = 68;
-const DEFAULT_HEIGHT = 176;
+const DEFAULT_HEIGHT = 104;
 const MAX_HEIGHT_RATIO = 0.6;
 const EMPTY_DOCUMENT = { text: "", revision: null };
 
-function ScratchpadText({ root, snapshot, labelId, autoFocus, onReload, onPersisted, onError }) {
+function ScratchpadText({ root, snapshot, labelId, onReload, onPersisted, onError }) {
   const fieldRef = useRef(null);
   const flushRef = useRef(null);
   const onMarkdownUpdatedRef = useRef(null);
@@ -92,10 +92,6 @@ function ScratchpadText({ root, snapshot, labelId, autoFocus, onReload, onPersis
     };
   }, [root]);
 
-  useLayoutEffect(() => {
-    if (autoFocus) fieldRef.current.focus({ preventScroll: true });
-  }, [autoFocus]);
-
   const lineEnding = snapshot.text.match(/\r\n|\r|\n/)?.[0] ?? "\n";
   return (
     <textarea
@@ -111,7 +107,7 @@ function ScratchpadText({ root, snapshot, labelId, autoFocus, onReload, onPersis
   );
 }
 
-export default function Scratchpad({ isMobile, onError }) {
+export default function Scratchpad({ onError }) {
   const root = useContext(WorkspaceContext).replaceAll("\\", "/");
   const id = useId();
   const scratchpadRef = useRef(null);
@@ -123,7 +119,7 @@ export default function Scratchpad({ isMobile, onError }) {
   const loadRef = useRef(null);
   const [snapshot, setSnapshot] = useState(null);
   const [readFailed, setReadFailed] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const [preferredHeight, setPreferredHeight] = useState(() => {
     const savedHeight = Number(localStorage.getItem(HEIGHT_KEY));
     return Number.isFinite(savedHeight) && savedHeight >= MIN_HEIGHT ? savedHeight : DEFAULT_HEIGHT;
@@ -143,19 +139,6 @@ export default function Scratchpad({ isMobile, onError }) {
     measure();
     return () => observer.disconnect();
   }, []);
-
-  useEffect(() => {
-    if (!expanded) return;
-    function dismissOnOutsidePress(event) {
-      const scratchpad = scratchpadRef.current;
-      if (scratchpad.contains(event.target)) return;
-      const focused = document.activeElement;
-      if (panelRef.current.contains(focused)) focused.blur();
-      setExpanded(false);
-    }
-    document.addEventListener("pointerdown", dismissOnOutsidePress, true);
-    return () => document.removeEventListener("pointerdown", dismissOnOutsidePress, true);
-  }, [expanded]);
 
   useEffect(() => {
     let active = true;
@@ -263,9 +246,6 @@ export default function Scratchpad({ isMobile, onError }) {
         aria-controls={id}
         onClick={expanded ? collapse : () => setExpanded(true)}
       >
-        <svg className="scratchpad-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
-          <path d="M5 2.5h6.5a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Zm-2 3h2m-2 2.5h2m-2 2.5h2M7.5 6h2.75m-2.75 3h2.75" />
-        </svg>
         <span id={`${id}-title`}>Scratchpad</span>
         <svg className="scratchpad-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
           <path d="m4 6 4 4 4-4" />
@@ -284,7 +264,6 @@ export default function Scratchpad({ isMobile, onError }) {
             root={root}
             snapshot={snapshot}
             labelId={`${id}-title`}
-            autoFocus={expanded && !isMobile}
             onReload={() => loadRef.current?.(true)}
             onPersisted={setSnapshot}
             onError={onError}

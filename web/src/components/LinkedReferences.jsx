@@ -1,16 +1,39 @@
-import { useMemo } from "react";
+import { useId, useMemo, useState } from "react";
+import { formatDateLabel } from "../utils/streamDates.js";
 import BlockEditor from "../BlockEditor";
 import DiaryPrivacyEditor from "./DiaryPrivacyEditor.jsx";
 import { isDiaryStream, readStreamName, selectionForPageId } from "../utils/streamWorkspace.js";
 
-function readPageLabel(page) {
-  if (!page) {
-    return { title: "", streamName: null };
-  }
-
-  const title = page.title || page.page_id;
-  const streamName = readStreamName(page.location);
-  return { title, streamName };
+function ReferenceSource({ title, stream, count, onOpen, children }) {
+  const [expanded, setExpanded] = useState(true);
+  const id = useId();
+  const name = stream ? `${title} · ${stream}` : title;
+  return (
+    <section className="linked-refs-source">
+      <div className="linked-refs-source-meta">
+        <h3>
+          <button className="linked-refs-group-title" type="button" onClick={onOpen} aria-label={`Open ${name}`}>
+            <span>{title}</span>
+            {stream && <span className="linked-refs-stream-label">{stream}</span>}
+          </button>
+        </h3>
+        <button
+          type="button"
+          className="linked-refs-toggle"
+          aria-expanded={expanded}
+          aria-controls={id}
+          aria-label={`${count} ${count === 1 ? "mention" : "mentions"} from ${name}`}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {count} {count === 1 ? "mention" : "mentions"}
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <path d="m4 6 4 4 4-4" />
+          </svg>
+        </button>
+      </div>
+      <div id={id} className="linked-refs-mentions" hidden={!expanded}>{children}</div>
+    </section>
+  );
 }
 
 export default function LinkedReferences({
@@ -45,35 +68,33 @@ export default function LinkedReferences({
     );
   }, [entries, pagesById]);
 
-  if (entries.length === 0) {
-    return (
-      <p className="linked-refs-panel linked-refs-empty">No linked references yet</p>
-    );
-  }
-
   return (
     <section className="linked-refs-panel">
       <div className="linked-refs-heading">
         <h2>Linked references</h2>
-        <span className="linked-refs-count">{entries.length}</span>
+        <span className="linked-refs-count">
+          {entries.length} {entries.length === 1 ? "mention" : "mentions"}
+          {entries.length > 0 && ` · ${groupedEntries.length} ${groupedEntries.length === 1 ? "source" : "sources"}`}
+        </span>
       </div>
       <div className="linked-refs-list">
+        {entries.length === 0 && (
+          <p className="linked-refs-empty">Mentions will appear here when you link to this page from another note.</p>
+        )}
         {groupedEntries.map((group) => {
-          const label = readPageLabel(pagesById.get(group.sourcePageId));
-          const sourceStream = label.streamName ?? selectionForPageId(group.sourcePageId)?.streamName;
+          const page = pagesById.get(group.sourcePageId);
+          const sourceStream = readStreamName(page?.location) ?? selectionForPageId(group.sourcePageId)?.streamName;
+          const title = page?.title || group.sourcePageId;
           const isDiarySource = isDiaryStream(sourceStream);
 
           return (
-            <section key={group.sourcePageId} className="linked-refs-source">
-              <div className="linked-refs-source-meta">
-                <button className="linked-refs-group-title" type="button" onClick={() => onNavigate(group.sourcePageId)}>
-                  <span>{label.title || group.sourcePageId}</span>
-                  {label.streamName ? (
-                    <span className="linked-refs-stream-pill">{label.streamName}</span>
-                  ) : null}
-                </button>
-                <span>{group.entries.length} mention{group.entries.length === 1 ? "" : "s"}</span>
-              </div>
+            <ReferenceSource
+              key={group.sourcePageId}
+              title={sourceStream && /^\d{4}_\d{2}_\d{2}$/.test(title) ? formatDateLabel(title) : title}
+              stream={sourceStream}
+              count={group.entries.length}
+              onOpen={() => onNavigate(group.sourcePageId)}
+            >
               {group.entries.map((entry, entryIndex) => {
                 const refKey = `${entry.source_page_id}:${entryIndex}`;
                 return (
@@ -94,7 +115,7 @@ export default function LinkedReferences({
                   </DiaryPrivacyEditor>
                 );
               })}
-            </section>
+            </ReferenceSource>
           );
         })}
       </div>

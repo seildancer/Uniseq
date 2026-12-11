@@ -145,7 +145,7 @@ export default function StreamView({
     const containerRect = container.getBoundingClientRect();
     const nodeRect = node.getBoundingClientRect();
     container.scrollTo({
-      top: container.scrollTop + nodeRect.top - containerRect.top,
+      top: dateName === visibleDates[0] ? 0 : container.scrollTop + nodeRect.top - containerRect.top,
       behavior,
     });
   }
@@ -253,6 +253,16 @@ export default function StreamView({
     }
   }
 
+  function revealStreamPanel(event) {
+    const panel = event.currentTarget.closest(".stream-dual-panel");
+    const rail = panel.parentElement;
+    const left = rail.scrollLeft + panel.getBoundingClientRect().left - rail.getBoundingClientRect().left;
+    rail.scrollTo({
+      left,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    });
+  }
+
   function handleEditorFocusChange(focused, dateName, streamName, existingPageId) {
     setFocusedEditor((current) => {
       const sameEditor = current?.dateName === dateName && current?.streamName === streamName;
@@ -291,9 +301,6 @@ export default function StreamView({
       <div className={`stream-day-list${focusedEditor ? " stream-day-list--has-focus" : ""}`}>
         {visibleDates.map((dateName) => {
           const focusedStreamName = focusedEditor?.dateName === dateName ? focusedEditor.streamName : null;
-          const focusedStreamIndex = focusedStreamName
-            ? streamNames.findIndex((streamName) => streamName === focusedStreamName)
-            : -1;
           const isSelected = selectedDate === dateName;
           const paneStates = streamNames.map((streamName) => {
             const editorKey = `${streamName}/${dateName}`;
@@ -336,16 +343,24 @@ export default function StreamView({
 
               <div className="stream-day-entry-body">
                 {isDual ? (
-                  <div
-                    className={`stream-dual-pane stream-dual-pane--dual${focusedStreamIndex === 1 ? " stream-dual-pane--focus-right" : ""}`}
-                  >
+                  <div className="stream-dual-pane" role="group" aria-label={formatDateLabel(dateName)}>
                     {paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }) => (
                       <div
                         key={editorKey}
-                        className={`stream-dual-panel${focusedStreamName === streamName ? " stream-dual-panel--focused" : ""}${focusedStreamName && focusedStreamName !== streamName ? " stream-dual-panel--compressed" : ""}`}
+                        className="stream-dual-panel"
                         onPointerDown={(event) => focusPaneEditor(event, editorKey)}
                       >
-                        <p className="stream-panel-label">{streamName}</p>
+                        <p className="stream-panel-label">
+                          <span className="stream-panel-label-text">{streamName}</span>
+                          <button
+                            type="button"
+                            className="stream-panel-reveal"
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={revealStreamPanel}
+                          >
+                            {streamName}
+                          </button>
+                        </p>
                         <DiaryPrivacyEditor
                           className="stream-editor-pane"
                           privacy={diaryPrivacy}
