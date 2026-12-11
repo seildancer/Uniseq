@@ -474,6 +474,14 @@ fn parse_hashtag_ref(
         return Ok(None);
     }
 
+    let body = &line[offset + '#'.len_utf8()..end];
+    if previous == Some('&')
+        && line.as_bytes().get(end) == Some(&b';')
+        && is_numeric_character_reference(body)
+    {
+        return Ok(None);
+    }
+
     let candidate_end = trim_trailing_hashtag_punctuation(line, offset + '#'.len_utf8(), end);
     if candidate_end == offset + '#'.len_utf8() {
         return Ok(None);
@@ -489,6 +497,14 @@ fn parse_hashtag_ref(
         candidate_end - offset,
         PageRefOccurrence::new(target_page_id, ref_span),
     )))
+}
+
+fn is_numeric_character_reference(body: &str) -> bool {
+    if let Some(digits) = body.strip_prefix(['x', 'X']) {
+        (1..=6).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    } else {
+        (1..=7).contains(&body.len()) && body.bytes().all(|byte| byte.is_ascii_digit())
+    }
 }
 
 fn parse_page_id_candidate(candidate: &str) -> Option<PageId> {
@@ -717,6 +733,21 @@ mod tests {
         let blocks = parse_blocks(text).unwrap();
 
         assert!(blocks[0].outgoing_refs.is_empty());
+    }
+
+    #[test]
+    fn numeric_character_references_are_not_hashtags() {
+        let text = "앞 &#x20; &#x9; &#X09; &#32; &#0000009; &#x123456; #9 #x20 (#Page) [[x9]]\r\n";
+        let blocks = parse_blocks(text).unwrap();
+        assert_eq!(ref_targets(&blocks[0]), ["9", "x20", "Page", "x9"]);
+        assert_eq!(
+            blocks[0]
+                .outgoing_refs
+                .iter()
+                .map(|page_ref| page_ref.ref_span.slice(text).unwrap())
+                .collect::<Vec<_>>(),
+            ["#9", "#x20", "#Page", "[[x9]]"]
+        );
     }
 
     #[test]
