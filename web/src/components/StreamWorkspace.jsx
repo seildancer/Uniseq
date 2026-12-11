@@ -36,6 +36,7 @@ export default function StreamWorkspace({
   sidebarCollapsedToggle,
   pageSidebarContent,
   fallbackEditor,
+  editorInert,
   onSelectStreamDual,
   onSelectStreamSingle,
   onCreateStream,
@@ -615,7 +616,10 @@ export default function StreamWorkspace({
       />
 
       {streamSelection ? (
-        <section className={`editor-panel editor-panel--stream${isKeyboardVisible ? " editor-panel--keyboard-visible" : ""}`}>
+        <section
+          className={`editor-panel editor-panel--stream${isKeyboardVisible ? " editor-panel--keyboard-visible" : ""}`}
+          inert={editorInert ? "" : undefined}
+        >
           {panelChrome(breadcrumbItemsForStreamSelection(streamSelection))}
           <div className="stream-panel-body">
             {streamSelection.kind === "stream_dual" && (

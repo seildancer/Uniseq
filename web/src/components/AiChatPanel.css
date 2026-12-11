@@ -633,7 +633,7 @@
   min-height: 0;
 }
 
-.workspace-body--chat > .editor-panel {
+.workspace-body--chat:not(.workspace-body--mobile) > .editor-panel {
   grid-row: 1;
   visibility: hidden;
 }
@@ -882,7 +882,6 @@
 .workspace-body--mobile > .ai-chat-dock {
   --mobile-panel-gradient-surface: var(--ai-chat-surface);
   --mobile-panel-gradient-direction: to left;
-  --mobile-panel-shade: color-mix(in srgb, var(--ai-chat-surface) 93%, var(--tag));
   --mobile-panel-gradient-closed-scale: 1.24;
   position: absolute;
   grid-area: auto;
@@ -911,7 +910,7 @@
   pointer-events: none;
 }
 
-.workspace-body--mobile[data-panel-swipe="chat"] > :is(.ai-chat-dock, .editor-panel) {
+.workspace-body--mobile[data-panel-swipe="chat"] > .ai-chat-dock {
   visibility: visible;
   transition: none;
 }
