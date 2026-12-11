@@ -4477,11 +4477,14 @@ export default function App() {
               }}
             >
               {isMobile && (
-                <div
-                  className="mobile-panel-backdrop"
-                  aria-hidden="true"
-                  onClick={() => handleSetSidebarCollapsed(true)}
-                />
+                <>
+                  <div
+                    className="mobile-panel-backdrop mobile-panel-backdrop--sidebar"
+                    aria-hidden="true"
+                    onClick={() => handleSetSidebarCollapsed(true)}
+                  />
+                  <div className="mobile-panel-backdrop mobile-panel-backdrop--chat" aria-hidden="true" />
+                </>
               )}
               <StreamWorkspace
                 streamSelection={streamSelection}
@@ -4548,8 +4551,12 @@ export default function App() {
                     </div>
                   </div>
                 }
+                editorInert={isMobile && aiChat.isOpen}
                 fallbackEditor={
-                  <section className={`editor-panel${isKeyboardVisible ? " editor-panel--keyboard-visible" : ""}`}>
+                  <section
+                    className={`editor-panel${isKeyboardVisible ? " editor-panel--keyboard-visible" : ""}`}
+                    inert={isMobile && aiChat.isOpen ? "" : undefined}
+                  >
                     {renderPanelChrome(loadedPage ? breadcrumbItemsForPageId(loadedPage.page_id) : [])}
                     <div className={`editor-panel-scroll${isKeyboardVisible ? " editor-panel-scroll--keyboard-visible" : ""}`}>
                       {loadedPage ? (

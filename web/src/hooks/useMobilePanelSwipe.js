@@ -36,7 +36,6 @@ export function useMobilePanelSwipe(bodyRef, { enabled, sidebarOpen, chatOpen, o
         swipe.content.style.removeProperty("opacity");
         swipe.gradient?.style.removeProperty("transform");
         swipe.gradient?.style.removeProperty("opacity");
-        swipe.gradientDepth?.style.removeProperty("opacity");
         swipe.backdrop?.style.removeProperty("opacity");
         swipe.editor?.style.removeProperty("scale");
         swipe.editor?.style.removeProperty("filter");
@@ -56,7 +55,6 @@ export function useMobilePanelSwipe(bodyRef, { enabled, sidebarOpen, chatOpen, o
         // The field starts behind the menu and always reaches the far side of the screen.
         swipe.gradient.style.transform = `scaleX(${1 + Math.abs(offset) / swipe.viewportWidth})`;
         swipe.gradient.style.opacity = String(progress);
-        swipe.gradientDepth.style.opacity = String(progress ** 0.7);
       }
       if (swipe.backdrop) swipe.backdrop.style.opacity = String(1 - (1 - progress) ** 3);
       if (swipe.editor) {
@@ -129,9 +127,8 @@ export function useMobilePanelSwipe(bodyRef, { enabled, sidebarOpen, chatOpen, o
         swipe.action = action;
         swipe.panel = panel;
         swipe.gradient = panel.querySelector(":scope > .mobile-panel-gradient");
-        swipe.gradientDepth = swipe.gradient?.firstElementChild;
         swipe.viewportWidth = bounds.width;
-        swipe.backdrop = body.querySelector(":scope > .mobile-panel-backdrop");
+        swipe.backdrop = body.querySelector(`:scope > .mobile-panel-backdrop--${action.panel}`);
         swipe.editor = body.querySelector(":scope > .editor-panel");
         swipe.direction = direction;
         swipe.width = width;
