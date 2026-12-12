@@ -28,6 +28,7 @@ pub use read::{
     OutgoingPageRefSnapshot, PageContentSnapshot, PageDetail, PageSummary, RefHighlightSnapshot,
     WorkspaceReadApi,
 };
+pub use retrieval::explore::{Exploration, ExploreMode};
 pub use retrieval::{rank_statements, NoteEvidence, NoteLocator, NoteQuery, NoteSearch, NoteVectors, SemanticQuery, TopicCounts};
 pub use search::{SearchMatchField, SearchOptions, SearchResponse, SearchResult, SearchScope};
 pub use session::{

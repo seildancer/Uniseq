@@ -18,41 +18,50 @@ const CACHE: &str = "e5-ko-v2-int8-1.0.0-384-v1.sqlite";
 const WINDOW: usize = 384;
 const OVERLAP: usize = 64;
 
-struct Chunk {
-    block: FileFingerprint,
-    start: usize,
+type Key = [u8; 32];
+
+struct Pending {
+    key: Key,
     text: String,
 }
 
-impl Chunk {
-    fn key(&self) -> Vec<u8> {
-        digest(&SHA256, self.text.as_bytes()).as_ref().to_vec()
+/// One vector for a content-addressed window. An outline may mention the
+/// same window several times; each occurrence retains its own excerpt offset.
+#[derive(Default)]
+struct Window {
+    slots: Vec<(FileFingerprint, usize)>,
+    vector: Option<Arc<[f32]>>,
+}
+
+impl Window {
+    fn fill(&mut self, vectors: &mut NoteVectors, vector: Arc<[f32]>) {
+        for &(id, start) in &self.slots {
+            vectors.entry(id).or_default().push((start, vector.clone()));
+        }
+        self.vector = Some(vector);
     }
 }
 
-fn chunks(block: FileFingerprint, text: &str) -> Vec<Chunk> {
-    let mut result = Vec::new();
+fn chunks(mut rest: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut start = 0;
-    let mut rest = text;
-    while !rest.is_empty() {
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
         let end = rest
             .char_indices()
             .nth(WINDOW)
-            .map(|(i, _)| i)
-            .unwrap_or(rest.len());
-        result.push(Chunk {
-            block,
-            start,
-            text: rest[..end].to_owned(),
-        });
+            .map_or(rest.len(), |(i, _)| i);
+        let result = (start, &rest[..end]);
         if end == rest.len() {
-            break;
+            rest = "";
+        } else {
+            let step = WINDOW - OVERLAP;
+            rest = &rest[rest.char_indices().nth(step).unwrap().0..];
+            start += step;
         }
-        let step = WINDOW - OVERLAP;
-        rest = &rest[rest.char_indices().nth(step).unwrap().0..];
-        start += step;
-    }
-    result
+        Some(result)
+    })
 }
 
 #[derive(Default)]
@@ -61,10 +70,9 @@ pub(super) struct Index {
     temporary: bool,
     cache: Option<Connection>,
     vectors: NoteVectors,
-    pending: VecDeque<Chunk>,
-    duplicates: HashMap<Vec<u8>, Vec<(FileFingerprint, usize)>>,
+    pending: VecDeque<Pending>,
+    windows: HashMap<Key, Window>,
     ticket: u64,
-    total: usize,
 }
 
 #[derive(Serialize)]
@@ -87,6 +95,8 @@ pub(super) fn valid(v: &[f32]) -> bool {
 
 fn open_cache(path: &Path) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
+    // A locked optional cache must not stall foreground retrieval.
+    db.busy_timeout(std::time::Duration::from_millis(150))?;
     db.execute_batch(
         "PRAGMA trusted_schema=OFF;
         CREATE TABLE IF NOT EXISTS embeddings (k BLOB PRIMARY KEY, v BLOB NOT NULL) WITHOUT ROWID;",
@@ -117,20 +127,36 @@ fn database(root: &Path) -> Option<Connection> {
     }
 }
 
+fn prune(tx: &rusqlite::Transaction<'_>, keys: Vec<Key>) -> rusqlite::Result<()> {
+    let mut delete = tx.prepare("DELETE FROM embeddings WHERE k=?1")?;
+    for key in keys {
+        delete.execute([key])?;
+    }
+    Ok(())
+}
+
+// Reconcile disk only on cold start. Read BLOBs by reference so a damaged
+// or stale cache row is never copied into the in-memory index.
 fn load_cache(
     db: &mut Connection,
-    needed: &HashMap<Vec<u8>, Vec<Chunk>>,
-) -> rusqlite::Result<HashMap<Vec<u8>, Arc<[f32]>>> {
+    windows: &mut HashMap<Key, Window>,
+    vectors: &mut NoteVectors,
+) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
-    let mut cached = HashMap::new();
     let mut stale = Vec::new();
+    let mut malformed_keys = false;
     {
         let mut statement = tx.prepare("SELECT k,v FROM embeddings")?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            let key: Vec<u8> = row.get(0)?;
-            let bytes: Vec<u8> = row.get(1)?;
-            if needed.contains_key(&key) && bytes.len() == DIM * 4 {
+            let Ok(key) = row.get::<_, Key>(0) else {
+                malformed_keys = true;
+                continue;
+            };
+            if let Some(window) = windows.get_mut(&key)
+                && let Ok(bytes) = row.get_ref(1)?.as_blob()
+                && bytes.len() == DIM * 4
+            {
                 let values: Vec<_> = bytes
                     .as_chunks::<4>()
                     .0
@@ -139,23 +165,30 @@ fn load_cache(
                     .map(f32::from_le_bytes)
                     .collect();
                 if valid(&values) {
-                    cached.insert(key, Arc::from(values));
+                    window.fill(vectors, values.into());
                     continue;
                 }
             }
             stale.push(key);
         }
     }
-    for key in stale {
-        tx.execute("DELETE FROM embeddings WHERE k=?1", [key])?;
+    if malformed_keys {
+        tx.execute(
+            "DELETE FROM embeddings WHERE typeof(k) != 'blob' OR length(k) != 32",
+            [],
+        )?;
     }
-    tx.commit()?;
-    Ok(cached)
+    prune(&tx, stale)?;
+    tx.commit()
 }
 
 impl Index {
     pub(super) fn for_root(&self, root: &Path) -> Option<&NoteVectors> {
         (root == self.root).then_some(&self.vectors)
+    }
+
+    pub(super) fn for_mode(&self, root: &Path, temporary: bool) -> Option<&NoteVectors> {
+        self.for_root(root).filter(|_| self.temporary == temporary)
     }
 
     fn begin(
@@ -164,55 +197,80 @@ impl Index {
         blocks: HashMap<FileFingerprint, String>,
         temporary: bool,
     ) -> Batch {
-        if self.root == root
-            && self.temporary == temporary
-            && self.pending.is_empty()
-            && !blocks.is_empty()
-            && self.vectors.len() == blocks.len()
-            && blocks.keys().all(|block| self.vectors.contains_key(block))
-        {
-            return self.batch();
+        let warm = self.root == root && self.temporary == temporary && self.pending.is_empty();
+        if warm {
+            if self.vectors.len() == blocks.len()
+                && blocks.keys().all(|id| self.vectors.contains_key(id))
+            {
+                return self.batch();
+            }
+            // Keep unowned windows until changed outlines have been split:
+            // a single edit can invalidate a block but leave most windows intact.
+            self.vectors.retain(|id, _| blocks.contains_key(id));
+            for window in self.windows.values_mut() {
+                window.slots.retain(|(id, _)| blocks.contains_key(id));
+            }
+        } else {
+            self.root = root.to_owned();
+            self.temporary = temporary;
+            self.cache = None;
+            self.windows.clear();
+            self.vectors.clear();
+            self.pending.clear();
         }
-        self.root = root.to_owned();
-        self.temporary = temporary;
-        self.vectors.clear();
-        self.pending.clear();
-        let mut needed: HashMap<Vec<u8>, Vec<Chunk>> = HashMap::new();
-        for (fingerprint, text) in blocks {
-            for chunk in chunks(fingerprint, &text) {
-                needed.entry(chunk.key()).or_default().push(chunk);
+
+        for (id, text) in blocks {
+            if self.vectors.contains_key(&id) {
+                continue;
+            }
+            for (start, part) in chunks(&text) {
+                let key: Key = digest(&SHA256, part.as_bytes())
+                    .as_ref()
+                    .try_into()
+                    .unwrap();
+                let window = self.windows.entry(key).or_insert_with(|| {
+                    self.pending.push_back(Pending {
+                        key,
+                        text: part.to_owned(),
+                    });
+                    Window::default()
+                });
+                window.slots.push((id, start));
+                if let Some(vector) = &window.vector {
+                    self.vectors
+                        .entry(id)
+                        .or_default()
+                        .push((start, vector.clone()));
+                }
             }
         }
-        self.cache =
-            if temporary || needed.is_empty() && !ai_chat_dir_path(root).join(".cache").exists() {
-                None
+
+        let mut stale = Vec::new();
+        self.windows.retain(|&key, window| {
+            if window.slots.is_empty() {
+                stale.push(key);
+                false
             } else {
-                database(root)
+                true
+            }
+        });
+        if !temporary
+            && (!self.windows.is_empty() || ai_chat_dir_path(root).join(".cache").exists())
+            && let Some(mut db) = database(root)
+        {
+            let synced = if warm {
+                db.transaction().and_then(|tx| {
+                    prune(&tx, stale)?;
+                    tx.commit()
+                })
+            } else {
+                let result = load_cache(&mut db, &mut self.windows, &mut self.vectors);
+                self.pending
+                    .retain(|item| self.windows[&item.key].vector.is_none());
+                result
             };
-        let cached = self
-            .cache
-            .as_mut()
-            .and_then(|db| load_cache(db, &needed).ok())
-            .unwrap_or_default();
-        self.total = needed.len();
-        self.duplicates.clear();
-        for (key, mut chunks) in needed {
-            if let Some(vector) = cached.get(&key) {
-                for c in chunks {
-                    self.vectors
-                        .entry(c.block)
-                        .or_default()
-                        .push((c.start, vector.clone()));
-                }
-            } else {
-                let primary = chunks.pop().unwrap();
-                if !chunks.is_empty() {
-                    self.duplicates.insert(
-                        key,
-                        chunks.into_iter().map(|c| (c.block, c.start)).collect(),
-                    );
-                }
-                self.pending.push_back(primary);
+            if synced.is_ok() {
+                self.cache = Some(db);
             }
         }
         self.batch()
@@ -232,12 +290,14 @@ impl Index {
                 .map(|c| c.text.clone())
                 .collect(),
             remaining: self.pending.len(),
-            total: self.total,
+            total: self.windows.len(),
         }
     }
 
-    fn accept(&mut self, root: &Path, done: Completed) -> CommandResult<Batch> {
+    fn accept(&mut self, root: &Path, temporary: bool, done: Completed) -> CommandResult<Batch> {
         if root != self.root
+            || self.temporary != temporary
+            || self.pending.is_empty()
             || done.ticket != self.ticket.to_string()
             || done.vectors.len() != self.pending.len().min(BATCH)
             || !done.vectors.iter().all(|v| valid(v))
@@ -248,21 +308,12 @@ impl Index {
         }
         let mut rows = Vec::new();
         for v in done.vectors {
-            let chunk = self.pending.pop_front().unwrap();
-            let key = chunk.key();
+            let key = self.pending.pop_front().unwrap().key;
             let vector: Arc<[f32]> = v.into();
-            if let Some(duplicates) = self.duplicates.remove(&key) {
-                for (id, start) in duplicates {
-                    self.vectors
-                        .entry(id)
-                        .or_default()
-                        .push((start, vector.clone()));
-                }
-            }
-            self.vectors
-                .entry(chunk.block)
-                .or_default()
-                .push((chunk.start, vector.clone()));
+            self.windows
+                .get_mut(&key)
+                .unwrap()
+                .fill(&mut self.vectors, vector.clone());
             rows.push((key, vector));
         }
         if let Some(db) = &mut self.cache {
@@ -321,7 +372,7 @@ pub(super) async fn ai_embedding_batch(
         let mut index = shared.lock().unwrap();
         match completed {
             None => Ok(index.begin(&path, reader.embedding_blocks(), temporary)),
-            Some(done) => index.accept(&path, done),
+            Some(done) => index.accept(&path, temporary, done),
         }
     })
     .await
@@ -357,11 +408,12 @@ mod tests {
             ticket: batch.ticket.clone(),
             vectors: vec![unit(); batch.total],
         };
-        assert!(index.accept(&other, done()).is_err());
+        assert!(index.accept(&other, false, done()).is_err());
         assert!(
             index
                 .accept(
                     &root,
+                    false,
                     Completed {
                         ticket: batch.ticket.clone(),
                         vectors: vec![vec![1.]; batch.total]
@@ -369,8 +421,8 @@ mod tests {
                 )
                 .is_err()
         );
-        assert_eq!(index.accept(&root, done()).unwrap().remaining, 0);
-        assert!(index.accept(&root, done()).is_err());
+        assert_eq!(index.accept(&root, false, done()).unwrap().remaining, 0);
+        assert!(index.accept(&root, false, done()).is_err());
         assert!(index.for_root(&other).is_none());
         let mut reopened = Index::default();
         assert_eq!(reopened.begin(&root, blocks(&long), false).remaining, 0);
@@ -399,6 +451,7 @@ mod tests {
         reopened
             .accept(
                 &other,
+                true,
                 Completed {
                     ticket: private.ticket,
                     vectors: vec![unit()],
@@ -408,6 +461,167 @@ mod tests {
         assert!(!ai_chat_dir_path(&other).exists());
         std::fs::remove_dir_all(root).unwrap();
         assert!(!other.exists());
+    }
+
+    fn finish(index: &mut Index, root: &Path, mut batch: Batch) {
+        while batch.remaining > 0 {
+            batch = index
+                .accept(
+                    root,
+                    index.temporary,
+                    Completed {
+                        ticket: batch.ticket,
+                        vectors: vec![unit(); batch.texts.len()],
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn warm_edit_keeps_vectors_and_prunes_only_the_last_owner() {
+        let root = unique_temp_dir("index-shared");
+        let mut index = Index::default();
+        let common = "공".repeat(WINDOW);
+        let one = format!("{common} owner one");
+        let two = format!("{common} owner two");
+        let changed = format!("{common} owner changed");
+        let mut initial = blocks(&one);
+        initial.extend(blocks(&two));
+        let batch = index.begin(&root, initial, false);
+        assert_eq!(batch.total, 3);
+        finish(&mut index, &root, batch);
+        let fp = FileFingerprint::from_text;
+        let at = |index: &Index, text: &str, offset| {
+            index.vectors[&fp(text)]
+                .iter()
+                .find(|(start, _)| *start == offset)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let shared = at(&index, &one, 0);
+        let stable = at(&index, &two, WINDOW - OVERLAP);
+        assert!(Arc::ptr_eq(&shared, &at(&index, &two, 0)));
+        let mut edited = blocks(&two);
+        edited.extend(blocks(&changed));
+        let batch = index.begin(&root, edited, false);
+        assert_eq!(batch.remaining, 1);
+        assert!(batch.texts[0].ends_with("owner changed"));
+        finish(&mut index, &root, batch);
+        assert!(Arc::ptr_eq(&shared, &at(&index, &changed, 0)));
+        assert!(Arc::ptr_eq(&stable, &at(&index, &two, WINDOW - OVERLAP)));
+        assert!(!index.vectors.contains_key(&fp(&one)));
+        assert_eq!(index.begin(&root, blocks(&changed), false).remaining, 0);
+        let db = database(&root).unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM embeddings", [], |r| r
+                .get::<_, usize>(0))
+                .unwrap(),
+            2
+        );
+        let mut cold = Index::default();
+        assert_eq!(cold.begin(&root, blocks(&changed), false).remaining, 0);
+        let stale = index.begin(&root, blocks(&one), false);
+        assert_eq!(stale.remaining, 1);
+        drop(db);
+        drop(index);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn temporary_switch_rejects_late_batches_without_persisting_or_reusing_private_vectors() {
+        let root = unique_temp_dir("index-mode");
+        let mut index = Index::default();
+        let batch = index.begin(&root, blocks("common"), false);
+        let late = || Completed {
+            ticket: batch.ticket.clone(),
+            vectors: vec![unit()],
+        };
+        assert!(index.accept(&root, true, late()).is_err());
+        assert!(index.for_mode(&root, true).is_none());
+        let private = index.begin(&root, blocks("common"), true);
+        assert!(index.accept(&root, false, late()).is_err());
+        finish(&mut index, &root, private);
+        assert!(index.for_mode(&root, false).is_none());
+        let private_again = index.begin(&root, blocks("common"), true);
+        assert_eq!(private_again.remaining, 0);
+        let public = index.begin(&root, blocks("common"), false);
+        assert_eq!(public.remaining, 1);
+        finish(&mut index, &root, public);
+        let private = index.begin(&root, blocks("common"), true);
+        assert_eq!(private.remaining, 1);
+        assert!(index.cache.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_blob_is_repaired_without_reencoding_other_rows() {
+        let root = unique_temp_dir("index-row");
+        let mut index = Index::default();
+        let input = || blocks("keep").into_iter().chain(blocks("repair")).collect();
+        let batch = index.begin(&root, input(), false);
+        finish(&mut index, &root, batch);
+        let db = database(&root).unwrap();
+        db.execute(
+            "UPDATE embeddings SET v=zeroblob(?1) WHERE k=?2",
+            params![DIM * 4, digest(&SHA256, b"repair").as_ref()],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO embeddings (k,v) VALUES (zeroblob(256),'invalid')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let mut disk = Index::default();
+        let batch = disk.begin(&root, input(), false);
+        assert_eq!(batch.texts, vec!["repair"]);
+        finish(&mut disk, &root, batch);
+        assert_eq!(
+            database(&root)
+                .unwrap()
+                .query_row("SELECT count(*) FROM embeddings", [], |row| row
+                    .get::<_, usize>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(Index::default().begin(&root, input(), false).remaining, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Timing probe for a single edit to a populated 12k-window disk cache"]
+    fn local_cache_edit_cost() {
+        use std::time::Instant;
+        let root = unique_temp_dir("index-benchmark");
+        let mut index = Index::default();
+        let mut notes: HashMap<_, _> = (0..12000)
+            .map(|i| {
+                let text = format!("Research log {i} navigation and backlinks");
+                (FileFingerprint::from_text(&text), text)
+            })
+            .collect();
+        let batch = index.begin(&root, notes.clone(), false);
+        finish(&mut index, &root, batch);
+        drop(index);
+        let mut index = Index::default();
+        let input = notes.clone();
+        let start = Instant::now();
+        assert_eq!(index.begin(&root, input, false).remaining, 0);
+        let cold = start.elapsed();
+        let old = *notes.keys().next().unwrap();
+        notes.remove(&old);
+        notes.extend(blocks("new entry"));
+        let start = Instant::now();
+        let batch = index.begin(&root, notes, false);
+        let edit = start.elapsed();
+        assert_eq!(batch.texts, vec!["new entry"]);
+        println!(
+            "12k vectors: SQLite reopen + load {cold:?}, warm replace one {edit:?} (excludes input construction and inference)"
+        );
+        drop(index);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[derive(Deserialize)]
@@ -467,6 +681,7 @@ mod tests {
             batch = index
                 .accept(
                     &root,
+                    false,
                     Completed {
                         ticket: batch.ticket,
                         vectors: vectors.drain(..n).collect(),

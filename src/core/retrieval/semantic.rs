@@ -1,6 +1,6 @@
 //! Optional, local embeddings. The live outline is always the source of the
 //! excerpt. A removed or edited block cannot be resurrected by the index.
-use super::{FileFingerprint, Note, WorkspaceCache, collect};
+use super::{FileFingerprint, MAX_SEEDS, Note, WorkspaceCache, allowed};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -14,10 +14,22 @@ pub struct SemanticQuery<'a> {
 }
 
 pub(crate) fn blocks(cache: &WorkspaceCache) -> HashMap<FileFingerprint, String> {
-    collect(cache, None, None)
-        .into_iter()
-        .map(|n| (FileFingerprint::from_text(n.text), n.text.to_owned()))
-        .collect()
+    // Refresh needs outline text only. Do not build date/topic projections
+    // (including every descendant link) just to check for changed embeddings.
+    let mut blocks = HashMap::new();
+    for page in cache.pages().values().filter(|p| allowed(&p.page_id)) {
+        for block in &page.blocks {
+            if let Ok(raw) = block.block_span.slice(&page.text) {
+                let text = raw.trim();
+                if !text.is_empty() {
+                    blocks
+                        .entry(FileFingerprint::from_text(text))
+                        .or_insert_with(|| text.to_owned());
+                }
+            }
+        }
+    }
+    blocks
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
@@ -43,7 +55,8 @@ impl SemanticQuery<'_> {
             .any(|(_, x)| right.iter().any(|(_, y)| dot(x, y) >= 0.73))
     }
 
-    /// Reserve at most two seed slots for strong paraphrases. Nearest-neighbour
+    /// Keep the first two lexical hits when available, filling any vacant
+    /// slots with similarly strong paraphrases. Nearest-neighbour
     /// search always returns something, even when the new subject is absent.
     /// Gate on similarity and separation to allow an empty result. Thresholds
     /// are specific to the bundled normalized E5 Korean v2 model.
@@ -53,18 +66,19 @@ impl SemanticQuery<'_> {
         seeds: &mut Vec<usize>,
         text: &str,
     ) -> HashMap<usize, usize> {
-        // Only the winner and runner-up participate in confidence and fusion.
-        let mut matches: Vec<(f32, usize, usize)> = Vec::with_capacity(2);
+        let mut matches: Vec<(f32, usize, usize)> = Vec::with_capacity(MAX_SEEDS);
         for (i, n) in notes.iter().enumerate() {
             if let Some((score, offset)) = self
                 .chunks(n)
                 .iter()
                 .map(|(start, vector)| (dot(vector, self.question), *start))
-                .max_by(|a, b| a.0.total_cmp(&b.0))
+                // SQLite reload and worker batches can deliver windows in
+                // different orders. Prefer the earliest equally strong excerpt.
+                .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)))
             {
                 let pos = matches.partition_point(|m| m.0 >= score);
-                if pos < 2 && score.is_finite() {
-                    matches.truncate(1);
+                if pos < MAX_SEEDS && score.is_finite() {
+                    matches.truncate(MAX_SEEDS - 1);
                     matches.insert(pos, (score, i, offset));
                 }
             }
@@ -84,17 +98,84 @@ impl SemanticQuery<'_> {
         if !confident {
             return offsets;
         }
-        for (rank, (score, i, offset)) in matches.into_iter().take(2).enumerate() {
+        for (rank, (score, i, offset)) in matches.into_iter().enumerate() {
             if rank > 0 && (score < 0.62 || score < top - 0.035) {
                 break;
             }
-            if !seeds.contains(&i) {
-                let position = (rank + 1).min(seeds.len());
-                seeds.insert(position, i);
-                seeds.truncate(4);
+            if rank >= 2 && seeds.len() == MAX_SEEDS {
+                break;
+            }
+            let position = (rank + 1).min(seeds.len());
+            if let Some(current) = seeds.iter().position(|&index| index == i) {
+                if current <= position {
+                    continue;
+                }
+                seeds.remove(current);
+            } else {
                 offsets.insert(i, offset);
             }
+            seeds.insert(position, i);
+            seeds.truncate(MAX_SEEDS);
         }
         offsets
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::retrieval::tests::file;
+
+    #[test]
+    fn strong_paraphrases_fill_four_slots_without_displacing_the_first_two_literal_hits() {
+        let cache = WorkspaceCache::from_pages([file(
+            "pages/Topic.md",
+            "- apple\n- pear\n- mango\n- lime\n- literal\n- second",
+        )]);
+        let notes = super::super::collect(&cache, None, None);
+        let vectors = notes
+            .iter()
+            .take(4)
+            .map(|n| {
+                (
+                    FileFingerprint::from_text(n.text),
+                    vec![(0, Arc::<[f32]>::from([1., 0.]))],
+                )
+            })
+            .collect();
+        let search = SemanticQuery {
+            vectors: &vectors,
+            question: &[1., 0.],
+        };
+        let mut seeds = vec![];
+        search.augment(&notes, &mut seeds, "fruits");
+        assert_eq!(seeds, [0, 1, 2, 3]);
+        let mut mixed = vec![4, 5];
+        search.augment(&notes, &mut mixed, "fruits");
+        assert_eq!(mixed, [4, 0, 1, 5]);
+        let mut overlap = vec![4, 5, 3, 0];
+        search.augment(&notes, &mut overlap, "fruits");
+        assert_eq!(overlap, [4, 0, 1, 5]);
+    }
+
+    #[test]
+    fn equally_scored_windows_keep_the_same_excerpt_across_reload() {
+        let cache = WorkspaceCache::from_pages([file("pages/Topic.md", "- sample")]);
+        let notes = super::super::collect(&cache, None, None);
+        let mut vectors = NoteVectors::from([(
+            FileFingerprint::from_text(notes[0].text),
+            vec![(320, Arc::from([1.0, 0.])), (0, Arc::from([1.0, 0.]))],
+        )]);
+        for _ in 0..2 {
+            let search = SemanticQuery {
+                vectors: &vectors,
+                question: &[1., 0.],
+            };
+            assert_eq!(
+                search.augment(&notes, &mut Vec::new(), "question").get(&0),
+                Some(&0)
+            );
+            vectors.values_mut().next().unwrap().reverse();
+        }
     }
 }

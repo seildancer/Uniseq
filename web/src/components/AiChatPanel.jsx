@@ -10,7 +10,7 @@ import AiMemory from "./AiMemory.jsx";
 import ReactMarkdown from "react-markdown";
 import breaks from "remark-breaks";
 import gfm from "remark-gfm";
-import { linkNoteCitations, sourceLabel } from "../utils/aiChat.js";
+import { filterSources, linkNoteCitations, retrievalStatus, sourceLabel, sourceReason } from "../utils/aiChat.js";
 import "./AiChatPanel.css";
 import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
@@ -24,6 +24,7 @@ const markdownComponents = {
   ),
 };
 const invalidNoteName = /[\\/:*?"<>|]/;
+const temporaryNotice = "This chat stays out of history and workspace memory. Notes and messages are sent to OpenAI.";
 
 function sessionDate(value) {
   const date = /^\d+$/.test(value) ? new Date(Number(value) * 1000) : new Date(value);
@@ -239,15 +240,68 @@ function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, model
   );
 }
 
-const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, onOpenSource }) {
+const sourceBatch = 8;
+
+function MessageSources({ sources, cited, onOpenSource }) {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [limit, setLimit] = useState(sourceBatch);
+  const matches = open ? filterSources([...cited, ...sources.filter((s) => !s.cited)], filter) : [];
+  return (
+    <details className="ai-note-sources" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Sources · {cited.length} cited of {sources.length} provided</summary>
+      {open && (
+        <>
+          {sources.length > sourceBatch && (
+            <input
+              className="ai-source-filter"
+              type="search"
+              value={filter}
+              aria-label="Filter sources by page, date, reason or citation number"
+              placeholder="Page, date, reason or [number]"
+              onChange={(event) => {
+                setFilter(event.target.value);
+                setLimit(sourceBatch);
+              }}
+            />
+          )}
+          {!matches.length && <p role="status">No matching sources.</p>}
+          {matches.slice(0, limit).map((source) => (
+            <button
+              key={source.number}
+              type="button"
+              className="ai-source-row"
+              onClick={() => onOpenSource(source)}
+            >
+              <span>[{source.number}]</span>
+              <span>
+                <span className="ai-source-label" title={sourceLabel(source)}>{sourceLabel(source)}</span>
+                <small>
+                  {source.cited ? "Cited" : "Uncited"}
+                  {sourceReason(source) && ` · ${sourceReason(source)}`}
+                </small>
+              </span>
+            </button>
+          ))}
+          {matches.length > limit && (
+            <button type="button" className="ai-source-more" onClick={() => setLimit(limit + sourceBatch)}>
+              Show more ({matches.length - limit} remaining)
+            </button>
+          )}
+        </>
+      )}
+    </details>
+  );
+}
+
+const ChatMessage = memo(function ChatMessage({ message, streaming, pendingLabel, onSave, onOpenSource }) {
   const sources = !streaming && message.role === "assistant" ? message.sources ?? [] : [];
   const cited = sources.filter((source) => source.cited);
-  const candidates = sources.filter((source) => !source.cited);
   const citationButton = ({ node, children }) => {
     const source = cited.find((s) => s.number === node.properties.sourceNumber);
     if (!source) return children;
     return (
-      <button type="button" className="ai-citation" title={sourceLabel(source)}
+      <button type="button" className="ai-citation" title={[sourceLabel(source), sourceReason(source)].filter(Boolean).join(" · ")}
         aria-label={`Open source ${source.number}, ${sourceLabel(source)}`}
         onClick={() => onOpenSource(source)}>{children}</button>
     );
@@ -282,27 +336,17 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, onOp
             {message.content}
           </ReactMarkdown>
         ) : (
-          <span className="ai-thinking" aria-label="Preparing response">
-            <i />
-            <i />
-            <i />
+          <span className="ai-thinking" aria-hidden="true">
+            <i /><i /><i />
+            <span>{pendingLabel}</span>
           </span>
         )}
         {streaming && message.content && (
           <span className="ai-stream-cursor" aria-hidden="true" />
         )}
       </div>
-      {[["Cited notes", cited], ["Other notes provided", candidates]].map(([title, items]) =>
-        items.length > 0 && (
-          <details className="ai-note-sources" key={title}>
-            <summary>{title} ({items.length})</summary>
-            {items.map((source) => (
-              <button key={source.number} type="button" onClick={() => onOpenSource(source)}>
-                <span>[{source.number}]</span> {sourceLabel(source)}
-              </button>
-            ))}
-          </details>
-        )
+      {sources.length > 0 && (
+        <MessageSources sources={sources} cited={cited} onOpenSource={onOpenSource} />
       )}
       {message.references && !streaming && (
         <details className="ai-message-body">
@@ -335,6 +379,8 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, onOp
 export default function AiChatPanel({
   workspaceRoot,
   searchStatus,
+  retrieval,
+  memoryUpdateFailed,
   isOpen,
   isMobile,
   isPrivate,
@@ -399,6 +445,9 @@ export default function AiChatPanel({
   const newThread = messages.length === 0;
   const needsSetup = view === "chat" && !apiKey && newThread;
   const busy = sending || loadingSession;
+  const pendingLabel = sending && !messages.at(-1)?.content
+    ? stopping ? "Stopping response" : retrievalStatus(retrieval)
+    : "";
   function openView(nextView) {
     if (nextView === "history") onRefreshHistory();
     previousActionRef.current = document.activeElement;
@@ -459,7 +508,7 @@ export default function AiChatPanel({
       el.scrollTop = el.scrollHeight;
       setShowLatest(false);
     } else setShowLatest(true);
-  }, [messages, sending, activeSessionId, view]);
+  }, [messages, sending, activeSessionId, view, pendingLabel]);
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (el) {
@@ -504,6 +553,7 @@ export default function AiChatPanel({
     function keyDown(event) {
       if (!isMobile && !dialogRef.current?.contains(event.target)) return;
       if (event.key === "Escape") {
+        if (event.target.matches?.(".ai-source-filter") && event.target.value) return;
         event.preventDefault();
         event.stopPropagation();
         if (view !== "chat") returnToChat();
@@ -561,7 +611,13 @@ export default function AiChatPanel({
 
         {view === "chat" && !newThread && (previewSummary || truncated || isPrivate) && (
           <details className="ai-reference">
-            <summary>Latest search{isPrivate ? " · Temporary chat" : ""}</summary>
+            <summary>
+              {[
+                (previewSummary || truncated) && (sending ? "Previous search" : "Latest search"),
+                isPrivate && "Temporary chat",
+              ].filter(Boolean).join(" · ")}
+            </summary>
+            {isPrivate && <p>{temporaryNotice}</p>}
             {previewSummary && <p>{previewSummary}</p>}
             {truncated && <p>Some notes were excerpted or indexing was incomplete.</p>}
           </details>
@@ -710,8 +766,9 @@ export default function AiChatPanel({
               >
                 {messages.map((message, index) => (
                   <ChatMessage
-                    key={`${message.role}-${index}`}
+                    key={`${activeSessionId}-${message.role}-${index}`}
                     message={message}
+                    pendingLabel={index === messages.length - 1 ? pendingLabel : ""}
                     streaming={
                       sending &&
                       index === messages.length - 1 &&
@@ -746,7 +803,7 @@ export default function AiChatPanel({
                   : sending
                     ? stopping
                       ? "Stopping response"
-                      : "Generating response"
+                      : pendingLabel || "Generating response"
                     : responseStatus}
               </span>
             </div>
@@ -760,6 +817,11 @@ export default function AiChatPanel({
             )}
             {error && !canRetry && <p className="ai-feedback ai-error" role="alert">{error}</p>}
             {responseStatus && !error && <p className="ai-feedback" role="status">{responseStatus}</p>}
+            {memoryUpdateFailed && (
+              <p className="ai-feedback" role="status">
+                Chat saved. Memory update failed. We’ll retry after the next reply in this chat.
+              </p>
+            )}
             {apiKey ? (
               <div className="ai-compose-area">
                 <form
@@ -770,7 +832,7 @@ export default function AiChatPanel({
                   }}
                 >
                   {newThread && isPrivate && (
-                    <p className="ai-temporary-info">This chat stays out of history and workspace memory. Notes and messages are sent to OpenAI.</p>
+                    <p className="ai-temporary-info">{temporaryNotice}</p>
                   )}
                   <textarea
                     className="ai-input"
@@ -832,7 +894,7 @@ export default function AiChatPanel({
                           type="button"
                           disabled={busy}
                           aria-pressed={isPrivate}
-                          title="Temporary chats are not saved or added to workspace memory. Notes and messages are sent to OpenAI."
+                          title={temporaryNotice}
                           onClick={() => newChat(!isPrivate, true)}
                         >
                           <Icon name="lock" />

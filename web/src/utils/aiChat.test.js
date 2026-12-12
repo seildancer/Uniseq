@@ -5,13 +5,17 @@ import {
   DEFAULT_AI_CHAT_MODEL,
   appendAiChatMessage,
   appendAiChatDelta,
+  applyAiChatRetrieval,
   beginAiChatResponse,
   createClosedAiChatState,
   applyOpenedAiChatSession,
   applySyncedAiChatSession,
   aiChatView,
   editorByteOffset,
+  filterSources,
   linkNoteCitations,
+  retrievalStatus,
+  sourceReason,
   sourceSelection,
   applyLoadedAiChatSession,
   createOpeningAiChatState,
@@ -144,6 +148,63 @@ test("stream deltas are isolated by request and late events cannot corrupt a fin
   );
   const finished = { ...partial, sending: false };
   assert.equal(appendAiChatDelta(finished, "current", "late"), finished);
+});
+
+test("retrieval rounds replace only the current assistant preamble and never store additional event data", () => {
+  const prior = appendAiChatMessage(createClosedAiChatState(), "assistant", "Previous answer");
+  const start = beginAiChatResponse({ ...prior, isPrivate: true }, "Question", "now");
+  const initial = { request_id: "now", round: 0, mode: "initial", added: 1, total: 1 };
+  const first = applyAiChatRetrieval(start, { ...initial, text: "private query" });
+  assert.deepEqual(first.retrieval, { round: 0, mode: "initial", added: 1, total: 1 });
+  assert.equal(retrievalStatus(first.retrieval), "Reviewing 1 excerpt");
+  const preamble = appendAiChatDelta({ ...first, draft: "Next" }, "now", "Looking for links.");
+  const links = { ...initial, round: 1, mode: "links", added: 4, total: 5 };
+  const next = applyAiChatRetrieval(preamble, links);
+  assert.deepEqual(next.messages.map((m) => m.content), ["Previous answer", "Question", ""]);
+  assert.equal(next.isPrivate, true);
+  assert.equal(next.draft, "Next");
+  assert.match(retrievalStatus(next.retrieval), /linked notes.*\+4.*5 excerpts/);
+  const final = appendAiChatDelta(next, "now", "Answer");
+  for (const stale of [initial, links, { ...links, round: 2, request_id: "old" }]) {
+    assert.equal(applyAiChatRetrieval(final, stale), final);
+  }
+  assert.equal(applyLoadedAiChatSession({}, final, false).retrieval, null);
+  assert.equal(beginAiChatResponse(final, "Question", "retry", true).retrieval, null);
+});
+
+test("stopped requests and invalid retrieval notices cannot erase assistant text", () => {
+  const first = beginAiChatResponse(createClosedAiChatState(), "Question", "now");
+  const pending = appendAiChatDelta(first, "now", "Answer");
+  const event = { request_id: "now", round: 2, mode: "read", added: 0, total: 9 };
+  for (const state of [{ ...pending, stopping: true }, { ...pending, sending: false }, createClosedAiChatState()]) {
+    assert.equal(applyAiChatRetrieval(state, event), state);
+  }
+  for (const invalid of [{ mode: "arbitrary" }, { added: 11 }, { total: -1 }, { round: undefined }]) {
+    assert.equal(applyAiChatRetrieval(pending, { ...event, ...invalid }), pending);
+  }
+  assert.match(retrievalStatus(event), /longer excerpt.*9 excerpts/);
+  assert.match(retrievalStatus({ ...event, mode: "timeline" }), /No new excerpts/);
+  const unavailable = applyAiChatRetrieval(pending, { ...event, mode: "unavailable" });
+  assert.equal(unavailable.messages.at(-1).content, "");
+  assert.match(retrievalStatus(unavailable.retrieval), /Lookup unavailable/);
+});
+
+test("filtering sources preserves original numbers and objects across pages, dates and search reasons", () => {
+  const sources = [
+    { number: 1, page_id: "pages:Atlas/Search", reason: "match", cited: true },
+    { number: 10, page_id: "stream:work/2026_02_05", reason: "agent links" },
+    { number: 72, page_id: "pages:검색/모바일", reason: "same-day background" },
+  ];
+  assert.equal(filterSources(sources, "   "), sources);
+  for (const [query, index] of [["[1]", 0], ["#10", 1], ["2026-02-05", 1], ["followed a link", 1],
+    ["Atlas / Search", 0], ["atlas/search", 0], ["모바일", 2]]) {
+    const hits = filterSources(sources, query);
+    assert.equal(hits.length, 1);
+    assert.equal(hits[0], sources[index]);
+  }
+  assert.match(sourceReason(sources[2]), /order unknown/);
+  assert.equal(sourceReason({}), "");
+  assert.deepEqual(filterSources(sources, "[9]"), []);
 });
 
 test("retry replaces the failed turn without duplicating questions or losing the next draft", () => {

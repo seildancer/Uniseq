@@ -24,6 +24,7 @@ import {
   DEFAULT_AI_CHAT_MODEL,
   FALLBACK_AI_CHAT_MODELS,
   aiChatView,
+  applyAiChatRetrieval,
   applyLoadedAiChatSession,
   applyOpenedAiChatSession,
   applySyncedAiChatSession,
@@ -1080,6 +1081,26 @@ export default function App() {
     };
   }, [workspaceRoot, useLocalSearch, aiChat.isPrivate]);
   const [syncedChat, setSyncedChat] = useState(null);
+  const [failedMemoryUpdates, setFailedMemoryUpdates] = useState(() => new Set());
+  useEffect(() => {
+    setFailedMemoryUpdates(new Set());
+    if (mode !== "workspace" || !workspaceRoot) return;
+    let active = true;
+    const subscription = listen("ai-memory-status", ({ payload: [root, id, saved] }) => {
+      if (!active || root !== workspaceRoot.replaceAll("\\", "/")) return;
+      setFailedMemoryUpdates((current) => {
+        if (current.has(id) === !saved) return current;
+        const next = new Set(current);
+        if (saved) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    });
+    return () => {
+      active = false;
+      void subscription.then((stop) => stop(), () => {});
+    };
+  }, [mode, workspaceRoot]);
   const noteEditorRef = useRef(null);
   const [sourceTarget, setSourceTarget] = useState(null);
   const noteNavigation = useMemo(() => ({
@@ -1645,6 +1666,7 @@ export default function App() {
     // wait for the request registration event before enabling Stop again.
     setAiChat((current) => ({ ...beginAiChatResponse(current, latestUserMessage, requestId, retry), requestReady: true }));
     let unlisten;
+    let unlistenRetrieval;
     let deltaBuffer = "";
     let flushTimer;
     function flushDeltas() {
@@ -1667,13 +1689,20 @@ export default function App() {
         // Update at most once per frame pair instead of re-rendering the workspace per token.
         if (!flushTimer) flushTimer = setTimeout(flushDeltas, 32);
       });
+      unlistenRetrieval = await listen("ai-chat-retrieval", ({ payload }) => {
+        if (requestSeq !== aiChatOpenSeqRef.current || payload?.request_id !== requestId) return;
+        // Queue the previous round's buffered text before the round boundary.
+        flushDeltas();
+        setAiChat((current) => applyAiChatRetrieval(current, payload));
+      });
+      if (requestSeq !== aiChatOpenSeqRef.current) return;
       const local = await searchRef.current?.query(latestUserMessage, preparing.signal);
       if (requestSeq !== aiChatOpenSeqRef.current) return;
       if (preparing.signal.aborted) {
         setAiChat((state) => state.requestId !== requestId ? state : {
           ...state, messages: state.messages.slice(0, state.retryFromIndex),
           draft: state.draft || latestUserMessage, sending: false, stopping: false,
-          requestId: "", retryMessage: "", retryFromIndex: null, responseStatus: "Response stopped",
+          requestId: "", retrieval: null, retryMessage: "", retryFromIndex: null, responseStatus: "Response stopped",
         });
         return;
       }
@@ -1703,6 +1732,7 @@ export default function App() {
           sending: false,
           stopping: false,
           requestId: "",
+          retrieval: null,
           retryMessage: "",
           retryFromIndex: null,
           responseStatus: response.stopped ? "Response stopped" : "",
@@ -1719,12 +1749,14 @@ export default function App() {
           sending: false,
           stopping: false,
           requestId: "",
+          retrieval: null,
           responseStatus: "Response interrupted",
           error: formatError(normalizeError(error)),
         };
       });
     } finally {
       clearTimeout(flushTimer);
+      unlistenRetrieval?.();
       unlisten?.();
       if (preparingRef.current === preparing) preparingRef.current = null;
       if (aiChatRequestRef.current === requestId) aiChatRequestRef.current = "";
@@ -4793,6 +4825,8 @@ export default function App() {
               {isMobile || aiChat.isOpen ? (
                 <AiChatPanel
                   searchStatus={searchStatus}
+                  retrieval={aiChat.retrieval}
+                  memoryUpdateFailed={!aiChat.isPrivate && failedMemoryUpdates.has(aiChat.sessionId)}
                   workspaceRoot={workspaceRoot}
                   key={workspace.root_path}
                   isOpen={aiChat.isOpen}

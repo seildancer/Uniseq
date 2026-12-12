@@ -27,6 +27,7 @@ export function createClosedAiChatState(
     stopping: false,
     requestId: "",
     requestReady: false,
+    retrieval: null,
     retryMessage: "",
     retryFromIndex: null,
     responseStatus: "",
@@ -93,6 +94,7 @@ export function applyLoadedAiChatSession(
     stopping: false,
     requestReady: false,
     requestId: "",
+    retrieval: null,
     retryMessage: "",
     retryFromIndex: null,
     responseStatus: "",
@@ -141,6 +143,7 @@ export function beginAiChatResponse(state, content, requestId, retry = false) {
     draft: retry ? state.draft : "",
     sending: true,
     requestReady: false,
+    retrieval: null,
     stopping: false,
     requestId,
     retryMessage: content,
@@ -162,6 +165,41 @@ export function appendAiChatDelta(state, requestId, delta) {
       i === index ? { ...message, content: message.content + delta } : message,
     ),
   };
+}
+
+const retrievalModes = new Map([
+  ["initial", "Initial search"],
+  ["search", "Searched again"],
+  ["links", "Checked linked notes"],
+  ["timeline", "Checked the timeline"],
+  ["read", "Requested a longer excerpt"],
+  ["unavailable", "Lookup unavailable"],
+]);
+
+// Progress is transient. Keep only counts and a known operation, never the
+// user's search terms, paths or additional fields from an event.
+export function applyAiChatRetrieval(state, event) {
+  if (!state.sending || state.stopping || !state.requestId || event?.request_id !== state.requestId) return state;
+  const { mode, round, added, total } = event;
+  if (!retrievalModes.has(mode) ||
+      ![round, added, total].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+      added > total || round <= (state.retrieval?.round ?? -1)) return state;
+  // A tool call can follow a streamed preamble. Replace only this pending
+  // answer, never an earlier message or the user's draft.
+  const last = state.messages.at(-1);
+  const messages = round > 0 && last?.role === "assistant" && last.content
+    ? [...state.messages.slice(0, -1), { ...last, content: "" }]
+    : state.messages;
+  return { ...state, messages, retrieval: { mode, round, added, total } };
+}
+
+export function retrievalStatus(progress) {
+  if (!progress) return "Searching notes…";
+  const { mode, added, total } = progress;
+  const count = `${total} excerpt${total === 1 ? "" : "s"}`;
+  if (mode === "initial") return total ? `Reviewing ${count}` : "No excerpts found yet";
+  const change = (mode === "read" || mode === "unavailable") ? "" : added ? ` · +${added}` : " · No new excerpts";
+  return `${retrievalModes.get(mode)}${change} · ${count} total`;
 }
 
 export function shouldShowAiChatPreview(state) {
@@ -209,6 +247,39 @@ export function sourceSelection(text, revision, handle) {
 
 export function sourceLabel(source) {
   return source.page_id.replace(/^(pages|stream):/, "").replaceAll("/", " / ");
+}
+
+const sourceReasons = new Map([
+  ["match", "Top match"],
+  ["additional match", "Search match"],
+  ["semantic match", "Similar meaning"],
+  ["current", "Current note"],
+  ["period", "Date range"],
+  ["similar", "Similar note"],
+  ["shared topic", "Shared topic"],
+  ["linked reference", "Linked reference"],
+  ["prior topic", "Follow-up to a citation"],
+  ["page hierarchy", "Page hierarchy"],
+  ["related context", "Related context"],
+  ["same-day background", "Same day · order unknown"],
+  ["agent search", "Follow-up search"],
+  ["agent links", "Followed a link"],
+  ["agent timeline", "Followed the timeline"],
+]);
+
+export function sourceReason(source) {
+  return sourceReasons.get(source.reason) ?? source.reason ?? "";
+}
+
+export function filterSources(sources, filter) {
+  const query = filter.trim().toLowerCase();
+  if (!query) return sources;
+  const number = /^(?:#(\d+)|\[(\d+)\])$/.exec(query);
+  if (number) return sources.filter((s) => s.number === Number(number[1] ?? number[2]));
+  return sources.filter((s) => {
+    const label = `${s.page_id} ${sourceLabel(s)} ${sourceReason(s)}`.toLowerCase();
+    return label.includes(query) || label.includes(query.replaceAll("-", "_"));
+  });
 }
 
 // A rehype transform keeps ordinary Markdown links and code intact. Only

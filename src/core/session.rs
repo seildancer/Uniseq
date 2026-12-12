@@ -79,6 +79,11 @@ impl WorkspaceSearch {
         super::retrieval::indexed(&state.cache, query, &state.lexical)
     }
 
+    pub fn explore_notes(&self, request: super::Exploration<'_>) -> super::NoteSearch {
+        let state = self.state.read().unwrap();
+        super::retrieval::explore::run(&state.cache, &state.lexical, request)
+    }
+
     pub fn resolve_note(&self, locator: &super::NoteLocator) -> Option<BlockHandle> {
         let state = self.state.read().unwrap();
         let (page, block_span) = super::retrieval::resolve(&state.cache, locator)?;

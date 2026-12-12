@@ -236,10 +236,17 @@
 }
 .ai-thinking {
   display: inline-flex;
+  align-items: center;
   gap: 5px;
   padding: 8px 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.ai-thinking span {
+  margin-left: 4px;
 }
 .ai-thinking i {
+  flex-shrink: 0;
   width: 5px;
   height: 5px;
   background: var(--muted);
@@ -985,14 +992,57 @@
   padding-block: 3px;
 }
 
-.ai-note-sources button {
-  display: block;
-  padding: 5px 0;
+.ai-source-filter {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  width: 100%;
+  margin-block: 6px;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.ai-note-sources .ai-source-row {
+  display: grid;
+  scroll-margin-top: 44px;
+  grid-template-columns: 3.25em minmax(0, 1fr);
+  align-items: start;
+  width: 100%;
+  border-radius: 6px;
+  line-height: 1.45;
+  padding: 7px 6px;
   overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.ai-source-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.ai-source-row small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.ai-source-row:hover,
+.ai-source-row:focus-visible {
+  background: var(--hover);
+}
+
+.ai-source-more {
+  padding: 10px 6px;
 }
 
 .ai-citation:hover,
-.ai-note-sources button:hover {
+.ai-source-more:hover {
   text-decoration: underline;
 }
 

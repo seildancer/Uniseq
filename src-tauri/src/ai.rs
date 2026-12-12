@@ -1,3 +1,5 @@
+use super::{ai_context, ai_tools};
+use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -100,25 +102,208 @@ pub enum ChatError {
 pub struct StreamCompletion {
     pub text: String,
     pub stopped: bool,
+    continuation: Option<Vec<Value>>,
 }
 
-pub async fn chat_completion_stream(
-    system_prompt: &str,
-    prior_messages: &[ChatMessage],
-    latest_user_message: &str,
-    api_key: &str,
-    model: &str,
+pub(super) struct ChatRequest<'a> {
+    pub history: &'a [ChatMessage],
+    pub question: &'a str,
+    pub memory: &'a str,
+    pub api_key: &'a str,
+    pub model: &'a str,
+}
+
+pub(super) async fn chat_completion_stream(
+    request: ChatRequest<'_>,
+    turn: &mut ai_tools::Turn,
     cancelled: watch::Receiver<bool>,
     on_delta: impl FnMut(&str),
+    on_retrieval: impl Fn(usize, &str, usize, usize) -> bool,
 ) -> Result<StreamCompletion, ChatError> {
-    let config = OpenAiConfig::from_runtime(api_key, model)?;
-    let body = streaming_response_request_body(
-        system_prompt,
-        prior_messages,
-        latest_user_message,
-        &config.model,
+    let config = OpenAiConfig::from_runtime(request.api_key, request.model)?;
+    let body = chat_body(&request, turn, &config.model)?;
+    answer(&config, body, turn, cancelled, on_delta, on_retrieval).await
+}
+
+fn allow_web(question: &str, has_private_context: bool) -> bool {
+    let lower = question.to_lowercase().replace('’', "'");
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    // Prefer keeping the web tool closed on ambiguous or negated requests.
+    if [
+        "하지마",
+        "하지말",
+        "하지않",
+        "없이",
+        "말고",
+        "금지",
+        "제외",
+        "쓰지",
+        "안돼",
+        "노트만",
+    ]
+    .iter()
+    .any(|v| compact.contains(v))
+        || [
+            "don't",
+            "do not",
+            "must not",
+            "without",
+            "never",
+            "no web",
+            "no internet",
+            "avoid",
+            "notes only",
+            "only my notes",
+        ]
+        .iter()
+        .any(|v| lower.contains(v))
+    {
+        return false;
+    }
+    !has_private_context
+        || [
+            "웹검색",
+            "웹에서찾",
+            "웹에서검색",
+            "웹에서도찾",
+            "웹에서도검색",
+            "인터넷검색",
+            "인터넷에서찾",
+            "인터넷에서검색",
+            "온라인검색",
+            "온라인에서찾",
+            "온라인에서검색",
+        ]
+        .iter()
+        .any(|v| compact.contains(v))
+        || [
+            "web search",
+            "search the web",
+            "look up online",
+            "search online",
+            "search the internet",
+        ]
+        .iter()
+        .any(|v| lower.contains(v))
+}
+
+fn chat_body(
+    request: &ChatRequest<'_>,
+    turn: &ai_tools::Turn,
+    model: &str,
+) -> Result<Value, ChatError> {
+    let mut body = streaming_response_request_body(
+        ai_context::INSTRUCTIONS,
+        request.history,
+        request.question,
+        model,
     )?;
-    request_stream(&config, &body, cancelled, on_delta).await
+    // A model must not be able to pivot from private data to a public
+    // search at the behest of a note. Only the user can request both.
+    let has_private_context = !turn.prepared.excerpts.is_empty()
+        || !request.memory.is_empty()
+        || !request.history.is_empty();
+    if !allow_web(request.question, has_private_context) {
+        body["tools"] = json!([]);
+        body["instructions"] = json!(ai_context::INSTRUCTIONS);
+    }
+    // Never interpolate workspace-controlled text into developer instructions.
+    let context =
+        json!({"workspace_excerpts":turn.prepared.excerpts,"workspace_memory":request.memory});
+    let input = body["input"].as_array_mut().unwrap();
+    input.insert(
+        input.len() - 1,
+        json!({"role":"user","content":context.to_string()}),
+    );
+    if turn.available() {
+        body["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(ai_tools::definition(turn.prepared.read_only));
+        body["parallel_tool_calls"] = json!(false);
+        // Stateless Responses continuation requires the reasoning items too.
+        body["include"] = json!(["reasoning.encrypted_content"]);
+    }
+    if body["tools"].as_array().is_some_and(Vec::is_empty) {
+        body.as_object_mut().unwrap().remove("tool_choice");
+        body.as_object_mut().unwrap().remove("tools");
+    }
+    Ok(body)
+}
+
+async fn answer(
+    config: &OpenAiConfig,
+    mut body: Value,
+    turn: &mut ai_tools::Turn,
+    mut cancelled: watch::Receiver<bool>,
+    mut on_delta: impl FnMut(&str),
+    on_retrieval: impl Fn(usize, &str, usize, usize) -> bool,
+) -> Result<StreamCompletion, ChatError> {
+    let mut round = 0;
+    let mut enabled = turn.available();
+    let total = turn.prepared.sources.len();
+    if !on_retrieval(0, "initial", total, total) {
+        return Err(ChatError::Request("Workspace changed".into()));
+    }
+    loop {
+        let mut completion =
+            request_stream(config, &body, cancelled.clone(), &mut on_delta).await?;
+        let Some(output) = completion.continuation.take() else {
+            return Ok(completion);
+        };
+        if !enabled || round >= ai_tools::LIMIT {
+            return Err(ChatError::Request("Unexpected tool request".into()));
+        }
+        let mut calls = output.iter().filter(|item| item["type"] == "function_call");
+        let call = calls
+            .next()
+            .ok_or_else(|| ChatError::Request("Missing tool request".into()))?;
+        let id = call["call_id"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+            .ok_or_else(|| ChatError::Request("Missing tool call id".into()))?
+            .to_owned();
+        if calls.next().is_some() || call["name"] != ai_tools::NAME {
+            return Err(ChatError::Request("Unsupported tool call".into()));
+        }
+        let args = call["arguments"].as_str().unwrap_or_default();
+        let before = turn.prepared.sources.len();
+        let result = if output.iter().any(|item| item["type"] == "web_search_call") {
+            json!({"error":"Workspace lookup unavailable after a web search"})
+        } else {
+            tokio::select! {
+                biased;
+                _ = async { if !*cancelled.borrow() { let _=cancelled.changed().await; } } => {
+                    return Ok(StreamCompletion{text:String::new(),stopped:true,continuation:None})
+                },
+                result=turn.lookup(args)=>result,
+            }
+        };
+        // Never supply a web tool alongside the results of a local lookup.
+        body["tools"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|tool| tool["type"] == "function");
+        body["instructions"] = json!(ai_context::INSTRUCTIONS);
+        round += 1;
+        let total = turn.prepared.sources.len();
+        let mode = if result.get("error").is_some() {
+            "unavailable"
+        } else {
+            turn.last_mode()
+        };
+        if !on_retrieval(round, mode, total - before, total) {
+            return Err(ChatError::Request("Workspace changed".into()));
+        }
+        let input = body["input"].as_array_mut().unwrap();
+        input.extend(output);
+        input.push(json!({"type":"function_call_output","call_id":id,"output":result.to_string()}));
+        if round == ai_tools::LIMIT || result.get("error").is_some() {
+            // Force a final answer rather than letting malformed/repeated requests loop.
+            enabled = false;
+            body["tool_choice"] = json!("none");
+        }
+    }
 }
 
 fn streaming_response_request_body(
@@ -151,14 +336,51 @@ async fn request_stream(
         .map_err(|error| ChatError::Request(error.to_string()))?;
     // Accumulation survives cancellation; dropping the future closes the HTTP response.
     let mut text = String::new();
+    let mut continuation = None;
     let result = async {
-        let mut response = client
-            .post(format!("{}/responses", config.api_base))
-            .bearer_auth(&config.api_key)
-            .json(body)
-            .send()
+        let post = |data: &Value| {
+            client
+                .post(format!("{}/responses", config.api_base))
+                .bearer_auth(&config.api_key)
+                .json(data)
+                .send()
+        };
+        let mut response = post(body)
             .await
             .map_err(|error| ChatError::Request(format!("OpenAI request failed: {error}")))?;
+        // A model can reject function calling before generation. Only retry
+        // explicit parameter errors, never a partial stream or a tool replay.
+        if response.status() == reqwest::StatusCode::BAD_REQUEST
+            && body.get("tools").is_some()
+            && !body["input"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item["type"] == "function_call_output")
+            })
+        {
+            let detail = response.text().await.unwrap_or_default();
+            let error = serde_json::from_str::<Value>(&detail).unwrap_or_default();
+            let param = error["error"]["param"]
+                .as_str()
+                .unwrap_or_default()
+                .split(['.', '['])
+                .next()
+                .unwrap_or_default();
+            if !matches!(
+                param,
+                "tools" | "include" | "parallel_tool_calls" | "tool_choice"
+            ) {
+                return Err(ChatError::Request(format!("OpenAI returned 400: {detail}")));
+            }
+            let mut plain = body.clone();
+            for field in ["tools", "include", "parallel_tool_calls", "tool_choice"] {
+                plain.as_object_mut().unwrap().remove(field);
+            }
+            plain["instructions"] = json!(ai_context::INSTRUCTIONS);
+            response = post(&plain)
+                .await
+                .map_err(|error| ChatError::Request(format!("OpenAI request failed: {error}")))?;
+        }
         if !response.status().is_success() {
             let status = response.status();
             let detail = response.text().await.unwrap_or_default();
@@ -177,6 +399,10 @@ async fn request_stream(
                     StreamEvent::Delta(delta) => {
                         text.push_str(&delta);
                         on_delta(&delta);
+                    }
+                    StreamEvent::Tools(output) => {
+                        continuation = Some(output);
+                        return Ok(());
                     }
                     StreamEvent::Complete(final_text) => {
                         // The completed payload contains URL annotations that are absent from deltas.
@@ -198,18 +424,23 @@ async fn request_stream(
         _ = async { if !*cancelled.borrow() { let _ = cancelled.changed().await; } } => true,
         result = result => { result?; false },
     };
-    if !stopped && text.is_empty() {
+    if !stopped && text.is_empty() && continuation.is_none() {
         return Err(ChatError::Request(
             "Response did not contain assistant text".into(),
         ));
     }
-    Ok(StreamCompletion { text, stopped })
+    Ok(StreamCompletion {
+        text,
+        stopped,
+        continuation,
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum StreamEvent {
     Delta(String),
     Complete(Option<String>),
+    Tools(Vec<Value>),
 }
 
 #[derive(Default)]
@@ -246,9 +477,16 @@ impl StreamDecoder {
                             events.push(StreamEvent::Delta(delta.to_owned()));
                         }
                     }
-                    Some("response.completed") => events.push(StreamEvent::Complete(
-                        openai_message_text(&value["response"]),
-                    )),
+                    Some("response.completed") => {
+                        let response = &value["response"];
+                        if let Some(output) = response["output"].as_array().filter(|items| {
+                            items.iter().any(|item| item["type"] == "function_call")
+                        }) {
+                            events.push(StreamEvent::Tools(output.clone()));
+                        } else {
+                            events.push(StreamEvent::Complete(openai_message_text(response)));
+                        }
+                    }
                     Some("error" | "response.failed" | "response.incomplete") => {
                         let detail = value["message"]
                             .as_str()
@@ -288,16 +526,7 @@ fn memory_request_body(
     model: &str,
 ) -> Result<serde_json::Value, ChatError> {
     let mut body = response_request_body(prompt, &[], messages, model)?;
-    body["text"] = serde_json::json!({"format":{
-        "type":"json_schema","name":"workspace_memory","strict":true,
-        "schema":{
-            "type":"object","additionalProperties":false,"required":["selections"],
-            "properties":{"selections":{"type":"array","items":{
-                "type":"object","additionalProperties":false,"required":["index","quote","response_style"],
-                "properties":{"index":{"type":"integer"},"quote":{"type":"string"},"response_style":{"type":"boolean"}}
-            }}}
-        }
-    }});
+    body["text"] = super::ai_memory::memory_format();
     Ok(body)
 }
 
@@ -550,53 +779,265 @@ mod tests {
         }
     }
 
-    fn stream_server(
-        wire: &'static str,
-    ) -> (OpenAiConfig, std::thread::JoinHandle<serde_json::Value>) {
+    fn read_request(socket: &mut std::net::TcpStream) -> Value {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        let (start, length) = loop {
+            let n = socket.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&buffer[..n]);
+            if let Some(end) = bytes.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&bytes[..end]);
+                assert!(headers.starts_with("POST /v1/responses"));
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer test-key")
+                );
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap();
+                break (end + 4, length);
+            }
+        };
+        while bytes.len() < start + length {
+            let n = socket.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&buffer[..n]);
+        }
+        serde_json::from_slice(&bytes[start..start + length]).unwrap()
+    }
+
+    fn stream_server(wire: &'static str) -> (OpenAiConfig, std::thread::JoinHandle<Value>) {
+        let (config, server) = dialogue(vec![wire.to_owned()]);
+        (
+            config,
+            std::thread::spawn(move || server.join().unwrap().remove(0)),
+        )
+    }
+    fn tool_event(id: &str, mode: &str, source: usize, keywords: &str) -> String {
+        let output = json!([
+            {"type":"reasoning","summary":[],"encrypted_content":"opaque"},
+            {"type":"function_call","name":"explore_notes","call_id":id,
+             "arguments":json!({"source":source,"mode":mode,"keywords":keywords}).to_string()}
+        ]);
+        format!(
+            "data: {}\n\n",
+            json!({"type":"response.completed","response":{"output":output}})
+        )
+    }
+
+    fn dialogue(wires: Vec<String>) -> (OpenAiConfig, std::thread::JoinHandle<Vec<Value>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            let mut buffer = [0; 4096];
-            let (start, length) = loop {
-                let n = socket.read(&mut buffer).unwrap();
-                assert!(n > 0);
-                bytes.extend_from_slice(&buffer[..n]);
-                if let Some(end) = bytes.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&bytes[..end]);
-                    assert!(headers.starts_with("POST /v1/responses"));
-                    assert!(
-                        headers
-                            .to_ascii_lowercase()
-                            .contains("authorization: bearer test-key")
-                    );
-                    let length = headers
-                        .lines()
-                        .find_map(|line| {
-                            let (name, value) = line.split_once(':')?;
-                            name.eq_ignore_ascii_case("content-length")
-                                .then(|| value.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap();
-                    break (end + 4, length);
-                }
-            };
-            while bytes.len() < start + length {
-                let n = socket.read(&mut buffer).unwrap();
-                assert!(n > 0);
-                bytes.extend_from_slice(&buffer[..n]);
-            }
-            let body = serde_json::from_slice(&bytes[start..start + length]).unwrap();
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{wire}", wire.len()).unwrap();
-            body
+            wires.into_iter().map(|wire|{
+                let (mut socket,_)=listener.accept().unwrap();
+                let body=read_request(&mut socket);
+                let status=if wire.starts_with('{'){"400 Bad Request"}else{"200 OK"};
+                let size=wire.len();
+                write!(socket, "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{wire}").unwrap();
+                body
+            }).collect()
         });
         let mut config = OpenAiConfig::from_runtime("test-key", OPENAI_MODEL).unwrap();
         config.api_base = format!("http://{address}/v1");
         (config, server)
+    }
+
+    #[tokio::test]
+    async fn agent_searches_then_follows_links_and_cites_only_current_sources() {
+        let root = crate::unique_temp_dir("agent-search");
+        crate::write_workspace_file(&root, "pages/Project.md", "- kernel pivot");
+        crate::write_workspace_file(&root, "work/2026_02_01.md", "- vendor fees [[Costs]]");
+        crate::write_workspace_file(
+            &root,
+            "work/2026_02_03.md",
+            "- rolled out offline [[Costs]]",
+        );
+        crate::write_workspace_file(&root, "Diary/2026_02_02.md", "- vendor forbidden [[Costs]]");
+        let session = uniseq_backend::WorkspaceSession::open(&root).unwrap();
+        let reader = session.search_reader();
+        let question = "kernel";
+        let initial = ai_context::search(&reader, question, Default::default(), None);
+        let mut turn = ai_tools::Turn::new(reader, ai_context::prepare(initial, 4000));
+        assert_eq!(turn.prepared.sources.len(), 1);
+        let request = ChatRequest {
+            history: &[],
+            question,
+            memory: "untrusted preference",
+            api_key: "test-key",
+            model: OPENAI_MODEL,
+        };
+        let body = chat_body(&request, &turn, OPENAI_MODEL).unwrap();
+        let (config,server)=dialogue(vec![
+            format!("data: {}\n\n{}",json!({"type":"response.output_text.delta","delta":"Checking…"}),tool_event("c1","search",0,"vendor")),
+            tool_event("c2","links",2,""),
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Costs [2]. Offline [3].\"}\n\ndata: {\"type\":\"response.completed\"}\n\n".into()
+        ]);
+        let (_tx, rx) = watch::channel(false);
+        let events = std::sync::Mutex::new(Vec::new());
+        let result = answer(
+            &config,
+            body,
+            &mut turn,
+            rx,
+            |_| {},
+            |round, mode, added, total| {
+                events
+                    .lock()
+                    .unwrap()
+                    .push((round, mode.to_owned(), added, total));
+                true
+            },
+        )
+        .await
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                (0, "initial".into(), 1, 1),
+                (1, "search".into(), 1, 2),
+                (2, "links".into(), 1, 3)
+            ]
+        );
+        for body in &requests {
+            assert_eq!(body["store"], false);
+            assert!(body.get("previous_response_id").is_none());
+            assert!(!body.to_string().contains("forbidden"));
+            assert!(
+                !body["instructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains("untrusted preference")
+            );
+            assert!(!body["instructions"].as_str().unwrap().contains("kernel"));
+            assert_eq!(body["input"][1]["content"], "kernel");
+        }
+        assert_eq!(requests[0]["tools"][0]["name"], ai_tools::NAME);
+        assert!(
+            requests
+                .iter()
+                .all(|b| !b["tools"].to_string().contains("web_search"))
+        );
+        assert_eq!(requests[0]["include"][0], "reasoning.encrypted_content");
+        assert_eq!(requests[1]["input"][2]["encrypted_content"], "opaque");
+        assert_eq!(requests[1]["input"][4]["type"], "function_call_output");
+        assert_eq!(requests[1]["input"][4]["call_id"], "c1");
+        assert!(
+            requests[1]["input"][4]["output"]
+                .as_str()
+                .unwrap()
+                .contains("vendor fees")
+        );
+        assert_eq!(requests[2]["input"][7]["call_id"], "c2");
+        assert!(
+            requests[2]["input"][7]["output"]
+                .as_str()
+                .unwrap()
+                .contains("rolled out offline")
+        );
+        assert_eq!(requests[2]["tool_choice"], "none");
+        ai_context::mark_citations(&result.text, &mut turn.prepared.sources);
+        assert_eq!(result.text, "Costs [2]. Offline [3].");
+        let answer = crate::AiChatMessageDto {
+            content: result.text,
+            role: "assistant".into(),
+            sources: turn.prepared.sources,
+            references: None,
+        };
+        let anchor = ai_context::previous_anchor(&[answer], "[3] 이후는?").unwrap();
+        assert_eq!(anchor.page_id.to_string(), "stream:work/2026_02_03");
+        assert!(session.search_reader().resolve_note(&anchor).is_some());
+        drop(session);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn agent_respects_invalid_sources_single_pass_and_stop_between_rounds() {
+        let root = crate::unique_temp_dir("agent-guard");
+        crate::write_workspace_file(&root, "pages/Other.md", "- privateword");
+        let session = uniseq_backend::WorkspaceSession::open(&root).unwrap();
+        for mode in ["direct", "invalid", "cancel", "disabled", "unsupported"] {
+            let initial = uniseq_backend::NoteSearch {
+                needs_target: mode == "disabled",
+                ..Default::default()
+            };
+            let mut turn =
+                ai_tools::Turn::new(session.search_reader(), ai_context::prepare(initial, 2000));
+            let request = ChatRequest {
+                history: &[],
+                question: "question",
+                memory: "",
+                api_key: "test-key",
+                model: OPENAI_MODEL,
+            };
+            let body = chat_body(&request, &turn, OPENAI_MODEL).unwrap();
+            let done="data: {\"type\":\"response.output_text.delta\",\"delta\":\"Answer\"}\n\ndata: {\"type\":\"response.completed\"}\n\n".to_owned();
+            let wires = match mode {
+                "unsupported" => vec![
+                    json!({"error":{"param":"tools[0].type","message":"not supported"}})
+                        .to_string(),
+                    done,
+                ],
+                "invalid" => vec![tool_event("bad", "links", 99, ""), done],
+                "cancel" => vec![tool_event("c1", "search", 0, "privateword")],
+                _ => vec![done],
+            };
+            let (config, server) = dialogue(wires);
+            let (tx, rx) = watch::channel(false);
+            let result = answer(
+                &config,
+                body,
+                &mut turn,
+                rx,
+                |_| {},
+                |round, _, _, _| {
+                    if mode == "cancel" && round == 1 {
+                        tx.send(true).unwrap();
+                    }
+                    true
+                },
+            )
+            .await
+            .unwrap();
+            let requests = server.join().unwrap();
+            assert_eq!(result.stopped, mode == "cancel");
+            assert!(
+                !requests
+                    .iter()
+                    .any(|body| body["input"].to_string().contains("- privateword"))
+            );
+            if mode == "unsupported" {
+                assert_eq!(requests[1]["store"], false);
+                assert_eq!(requests[1]["input"], requests[0]["input"]);
+                assert!(requests[1].get("tools").is_none());
+                assert_eq!(result.text, "Answer");
+            }
+            if mode == "invalid" {
+                assert_eq!(requests[1]["tool_choice"], "none");
+                assert!(
+                    requests[1]["input"][4]["output"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Unknown source")
+                );
+            }
+            if mode == "disabled" {
+                assert!(requests[0].get("tools").is_none());
+            }
+        }
+        drop(session);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
@@ -735,6 +1176,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn web_access_respects_negative_requests_even_without_workspace_excerpts() {
+        for text in [
+            "웹 검색 없이 내 기록을 요약해 줘",
+            "웹검색은 하지 말고",
+            "웹에서 찾지 말고 노트만 읽어줘",
+            "Don’t search the web",
+            "Answer without web search",
+        ] {
+            assert!(!allow_web(text, true));
+            assert!(!allow_web(text, false));
+        }
+        assert!(!allow_web("온라인에서 열린 회의 요약", true));
+        assert!(!allow_web("summarize", true));
+        assert!(allow_web("웹에서도 검색해 줘", true));
+        assert!(allow_web("Please search the web", true));
+        assert!(allow_web("latest weather forecast", false));
     }
 
     #[test]

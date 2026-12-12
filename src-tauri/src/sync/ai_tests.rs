@@ -196,6 +196,58 @@ fn ai_history_and_memory_round_trip_then_conflict_and_delete() {
 }
 
 #[test]
+fn unseen_memory_corrections_do_not_compete_on_device_timestamps() {
+    let a = unique_temp_dir("ai-memory-a");
+    let b = unique_temp_dir("ai-memory-b");
+    let remote = TestRemote::default();
+    let sync = |root: &Path| sync_once_with_progress(root, &remote, |_| {}).unwrap();
+    for root in [&a, &b] {
+        uniseq_backend::prepare_workspace_root(root).unwrap();
+        let config = SyncConfig::new_with_auth(
+            SyncProviderKind::Uniseq,
+            "https://sync.example.com".into(),
+            "test".into(),
+            "test".into(),
+            SyncAuthConfig::default(),
+        );
+        write_sync_config(root, &config).unwrap();
+    }
+    let save = |root: &Path, id: &str, date: &str, statement: &str| {
+        let mut snapshot = chat();
+        snapshot.session_id = id.into();
+        snapshot.updated_at = date.into();
+        snapshot.messages[0] = message(statement);
+        write_ai_chat_session(root, &snapshot).unwrap();
+        let response = serde_json::json!({"selections":[{
+            "index":0,"quote":statement,"response_style":true,
+            "dimension":"language","subject":"","replaces":false
+        }]})
+        .to_string();
+        crate::ai_memory::capture(root, &snapshot, &response).unwrap();
+    };
+    let recall = |root: &Path| crate::ai_memory::prompt(root, "", Default::default()).unwrap();
+    save(&a, "original", "200", "Reply in German.");
+    sync(&a);
+    sync(&b);
+    assert!(recall(&b).contains("German"));
+    save(&a, "offline-a", "300", "Reply in French.");
+    save(&b, "offline-b", "100", "Reply in Korean.");
+    assert!(!recall(&b).contains("German"));
+    sync(&a);
+    sync(&b);
+    sync(&a);
+    assert!(recall(&a).is_empty() && recall(&b).is_empty());
+    save(&b, "resolution", "110", "Reply in English.");
+    sync(&b);
+    sync(&a);
+    assert_eq!(recall(&a), recall(&b));
+    assert!(recall(&a).contains("English"));
+    assert_eq!(recall(&a).matches("Reply in").count(), 1);
+    fs::remove_dir_all(a).unwrap();
+    fs::remove_dir_all(b).unwrap();
+}
+
+#[test]
 fn streamed_response_never_clobbers_new_messages_or_deletion() {
     let root = unique_temp_dir("ai-background");
     let mut snapshot = chat();
@@ -256,7 +308,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     );
     sync(&b);
     assert!(
-        crate::ai_memory::prompt(&b,"", Default::default())
+        crate::ai_memory::prompt(&b, "", Default::default())
             .unwrap()
             .contains("bullet points")
     );
@@ -283,7 +335,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
             right.messages
         );
         assert_eq!(
-            crate::ai_memory::prompt(root,"", Default::default())
+            crate::ai_memory::prompt(root, "", Default::default())
                 .unwrap()
                 .matches("bullet points")
                 .count(),

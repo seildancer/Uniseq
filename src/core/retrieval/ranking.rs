@@ -100,7 +100,11 @@ pub(super) fn seeds(
         }
     }
     scores.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    scores.into_iter().take(4).map(|(_, _, _, i)| i).collect()
+    scores
+        .into_iter()
+        .take(super::MAX_SEEDS)
+        .map(|(_, _, _, i)| i)
+        .collect()
 }
 
 fn descendant(child: &PageId, parent: &PageId) -> bool {
@@ -124,13 +128,6 @@ pub(super) fn thread_topics(anchor: &Note) -> BTreeSet<PageId> {
         .filter(|tag| !anchor.topics.iter().any(|id| descendant(id, tag)))
         .map(|id| (*id).clone())
         .collect()
-}
-
-fn hierarchy(seed: &Note, other: &Note) -> bool {
-    seed.topics.iter().any(|tag| {
-        other.page.is_page_backed() && descendant(tag, other.page)
-            || seed.page.is_page_backed() && other.topics.iter().any(|id| descendant(id, tag))
-    })
 }
 
 pub(super) fn similar<'a>(
@@ -173,92 +170,4 @@ pub(super) fn similar<'a>(
         .into_iter()
         .map(|(_, _, _, _, i)| &notes[i])
         .collect()
-}
-
-pub(super) fn expand(
-    notes: &[Note],
-    seeds: &[usize],
-    timeline: bool,
-) -> Vec<(usize, &'static str)> {
-    let mut selected = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut add = |i, reason| {
-        if seen.insert(i) {
-            selected.push((i, reason));
-        }
-    };
-    for (rank, &i) in seeds.iter().enumerate() {
-        add(
-            i,
-            if rank == 0 {
-                "match"
-            } else {
-                "additional match"
-            },
-        );
-    }
-    for &i in seeds {
-        let seed = &notes[i];
-        for broader in [false, true] {
-            let reason = if broader {
-                "page hierarchy"
-            } else {
-                "shared topic"
-            };
-            let group = notes.iter().enumerate().filter(|(j, n)| {
-                i != *j
-                    && if broader {
-                        hierarchy(seed, n)
-                    } else {
-                        shares_topic(seed, n)
-                    }
-            });
-            let mut dated: Vec<_> = group
-                .clone()
-                .filter_map(|(j, n)| Some((n.date?, j)))
-                .collect();
-            dated.sort_unstable();
-            if timeline || seed.date.is_none() {
-                if let Some(&(_, j)) = dated.first() {
-                    add(j, reason);
-                }
-                if let Some(&(_, j)) = dated.last() {
-                    add(j, reason);
-                }
-            }
-            if let Some(day) = seed.date {
-                if let Some(&(_, j)) = dated.iter().rev().find(|(d, _)| *d < day) {
-                    add(j, reason);
-                }
-                if let Some(&(_, j)) = dated.iter().find(|(d, _)| *d > day) {
-                    add(j, reason);
-                }
-                for &(_, j) in dated.iter().filter(|(d, _)| *d == day).take(2) {
-                    add(j, reason);
-                }
-            }
-            if timeline {
-                for &(_, j) in dated
-                    .iter()
-                    .filter(|(_, j)| {
-                        let text = notes[*j].text.to_lowercase();
-                        ["결정", "전환", "변경", "decided", "decision", "changed"]
-                            .iter()
-                            .any(|s| text.contains(s))
-                    })
-                    .take(3)
-                {
-                    add(j, reason);
-                }
-            }
-            let mut pages = BTreeSet::new();
-            for (j, _) in group
-                .filter(|(_, n)| n.page.is_page_backed() && pages.insert(n.page))
-                .take(3)
-            {
-                add(j, reason);
-            }
-        }
-    }
-    selected
 }

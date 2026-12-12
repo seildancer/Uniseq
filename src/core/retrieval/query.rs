@@ -15,12 +15,14 @@ pub(super) struct Query {
     pub current: bool,
     pub similar: bool,
     pub whole_page: bool,
+    pub linked_only: bool,
     pub project: bool,
     pub past: bool,
     pub timeline: bool,
     pub follow_up: Option<FollowUp>,
     pub period: Option<(NaiveDate, NaiveDate)>,
     pub aggregate: bool,
+    pub allow_same_day_context: bool,
     pub invalid_date: bool,
 }
 
@@ -50,17 +52,22 @@ fn normalize_dates(text: &str, today: NaiveDate) -> String {
 }
 
 fn period(input: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
-    let mut dates = DATE
-        .find_iter(input)
-        .filter_map(|m| NaiveDate::parse_from_str(&m.as_str().replace('_', "-"), "%Y-%m-%d").ok());
-    if let Some(first) = dates.next() {
+    let mut dates = DATE.find_iter(input);
+    let parse = |s: &str| NaiveDate::parse_from_str(&s.replace('_', "-"), "%Y-%m-%d").ok();
+    if let Some(date) = dates.next() {
+        let first = parse(date.as_str())?;
         if let Some(last) = dates.next() {
+            let last = parse(last.as_str())?;
             return Some((first.min(last), first.max(last)));
         }
-        if input.contains("이후") || input.contains("after ") {
+        // "After [1], on 2026-02-08" constrains the follow-up to Feb 8.
+        // Only extend a date if the directional word qualifies that date.
+        let suffix = input[date.end()..].trim_start();
+        let prefix = input[..date.start()].split_whitespace().next_back();
+        if suffix.starts_with("이후") || prefix == Some("after") {
             return Some((first.succ_opt()?, NaiveDate::MAX));
         }
-        if input.contains("이전") || input.contains("before ") {
+        if suffix.starts_with("이전") || prefix == Some("before") {
             return Some((NaiveDate::MIN, first.pred_opt()?));
         }
         return Some((first, first));
@@ -210,6 +217,30 @@ impl Query {
                 "this note",
                 "current note",
             ]);
+        let linked_only = whole_page
+            && has(&[
+                "연결된",
+                "연결한",
+                "링크된",
+                "링크한",
+                "링크드",
+                "백링크",
+                "역링크",
+                "참조한",
+                "참조하는",
+                "가리키는",
+                "backlink",
+                "back link",
+                "linked ref",
+                "linked to",
+                "links to",
+                "link to",
+                "linking to",
+                "references to",
+                "referencing",
+                "mentions of",
+                "mentioning",
+            ]);
         let project = has(&["이 프로젝트", "this project"]);
         let past = has(&[
             "예전",
@@ -220,7 +251,8 @@ impl Query {
             "previously",
             "in the past",
         ]);
-        let similar = current && has(&["비슷", "유사", "관련", "similar", "related"]);
+        let similar =
+            current && !linked_only && has(&["비슷", "유사", "관련", "similar", "related"]);
         let timeline = has(&[
             "처음",
             "달라",
@@ -235,23 +267,6 @@ impl Query {
             "over time",
             "originally",
         ]);
-        let aggregate = period.is_some()
-            && has(&[
-                "반복",
-                "자주",
-                "빈도",
-                "몇 번",
-                "몇번",
-                "몇 개",
-                "how many",
-                "times did",
-                "순위",
-                "recurring",
-                "most often",
-                "most frequent",
-                "repeated",
-                "how often",
-            ]);
         // Only anaphoric turns can inherit sources. A failed new search is never a follow-up.
         let reference = text.split('[').skip(1).any(|part| {
             part.split_once(']')
@@ -309,6 +324,26 @@ impl Query {
         } else {
             None
         };
+        let aggregate = (period.is_some()
+            || linked_only
+            || matches!(follow_up, Some(FollowUp::After | FollowUp::Before)))
+            && has(&[
+                "반복",
+                "자주",
+                "빈도",
+                "몇 번",
+                "몇번",
+                "몇 개",
+                "몇개",
+                "how many",
+                "times did",
+                "순위",
+                "recurring",
+                "most often",
+                "most frequent",
+                "repeated",
+                "how often",
+            ]);
         let no_month = MONTH.replace_all(&text, " ");
         let no_quarter = QUARTER.replace_all(&no_month, " ");
         let no_range = LAST_N.replace_all(&no_quarter, " ");
@@ -358,6 +393,7 @@ impl Query {
             terms,
             current,
             whole_page,
+            linked_only,
             project,
             past,
             similar,
@@ -365,6 +401,18 @@ impl Query {
             follow_up,
             period,
             aggregate,
+            allow_same_day_context: period.is_none()
+                && !has(&[
+                    "strictly",
+                    "only",
+                    "exclude",
+                    "다음 날",
+                    "다음날",
+                    "제외",
+                    "이후만",
+                    "이전만",
+                    "기록만",
+                ]),
             invalid_date,
         }
     }

@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod evaluation;
+mod expansion;
+pub(super) mod explore;
 mod lexical;
 pub(super) use lexical::Lexical;
 pub use lexical::rank_statements;
@@ -14,7 +16,9 @@ mod semantic;
 pub(super) use semantic::blocks as embedding_blocks;
 pub use semantic::{NoteVectors, SemanticQuery};
 
-const MAX_NOTES: usize = 20;
+const MAX_SEEDS: usize = 4;
+const MAX_NOTES: usize = 64;
+const MAX_EXAMPLES: usize = 20;
 const EXCERPT_CHARS: usize = 2400;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +69,8 @@ pub struct NoteSearch {
     pub aggregate: Option<TopicCounts>,
     pub truncated: bool,
     pub needs_target: bool,
+    /// Explicit backlinks allow only the selected Page's references, including an empty set.
+    pub linked_only: bool,
     /// Most specific Page links from a revalidated follow-up anchor.
     pub thread_topics: BTreeSet<PageId>,
 }
@@ -80,8 +86,20 @@ struct Note<'a> {
     page: &'a PageId,
     date: Option<NaiveDate>,
     span: SourceSpan,
+    block: &'a super::Block,
+    text_start: usize,
     text: &'a str,
     topics: BTreeSet<&'a PageId>,
+}
+
+impl Note<'_> {
+    fn link_to(&self, target: &PageId) -> Option<SourceSpan> {
+        self.block.outgoing_refs_recursive().find_map(|r| {
+            let id = &r.target_page_id;
+            (id.is_page_backed() && id.segments().starts_with(target.segments()))
+                .then_some(r.ref_span)
+        })
+    }
 }
 
 fn allowed(page: &PageId) -> bool {
@@ -113,7 +131,9 @@ fn collect<'a>(
             let Ok(text) = span.slice(&page.text) else {
                 continue;
             };
-            let text = text.trim();
+            let trimmed = text.trim_start();
+            let text_start = span.start() + (text.len() - trimmed.len());
+            let text = trimmed.trim_end();
             if text.is_empty() {
                 continue;
             }
@@ -131,6 +151,8 @@ fn collect<'a>(
                 page: &page.page_id,
                 date,
                 span,
+                block,
+                text_start,
                 text,
                 topics,
             });
@@ -221,7 +243,15 @@ fn evidence_at(
 fn count_topics(notes: &[&Note]) -> TopicCounts {
     let mut counts = BTreeMap::new();
     for note in notes {
-        for &topic in &note.topics {
+        // The containing Page contributes to matching, but is not itself
+        // an outgoing link. Count only distinct references in the outline.
+        let targets: BTreeSet<_> = note
+            .block
+            .outgoing_refs_recursive()
+            .map(|r| &r.target_page_id)
+            .filter(|id| id.is_page_backed())
+            .collect();
+        for topic in targets {
             *counts.entry(topic).or_insert(0) += 1;
         }
     }
@@ -245,16 +275,51 @@ fn ordered<'a>(
     result: &mut NoteSearch,
 ) {
     notes.sort_by_key(|note| note.date);
-    result.truncated = notes.len() > MAX_NOTES;
+    let cap = if result.aggregate.is_some() {
+        MAX_EXAMPLES
+    } else {
+        MAX_NOTES
+    };
+    result.truncated = notes.len() > cap;
     // Sample the entire time range, including both ends, after computing totals.
-    for i in 0..notes.len().min(MAX_NOTES) {
+    for i in 0..notes.len().min(cap) {
         let index = if result.truncated {
-            i * (notes.len() - 1) / (MAX_NOTES - 1)
+            i * (notes.len() - 1) / (cap - 1)
         } else {
             i
         };
-        result.notes.push(evidence(notes[index], reason, terms));
+        let note = notes[index];
+        let position = if result.linked_only && note.text.len() > EXCERPT_CHARS {
+            result
+                .thread_topics
+                .first()
+                .and_then(|target| note.link_to(target))
+                .and_then(|span| span.start().checked_sub(note.text_start))
+                .and_then(|offset| note.text.get(..offset))
+                .map(|before| before.chars().count())
+        } else {
+            None
+        };
+        result
+            .notes
+            .push(evidence_at(note, reason, terms, position));
     }
+}
+
+// Keep the same strict bounds for the local pass and any subsequent tool
+// call, including comparisons whose anchor lies outside the requested range.
+fn anchored_period(
+    period: Option<(NaiveDate, NaiveDate)>,
+    day: NaiveDate,
+    direction: FollowUp,
+) -> Option<(NaiveDate, NaiveDate)> {
+    let (mut start, mut end) = period.unwrap_or((NaiveDate::MIN, NaiveDate::MAX));
+    match direction {
+        FollowUp::After => start = start.max(day.succ_opt()?),
+        FollowUp::Before => end = end.min(day.pred_opt()?),
+        FollowUp::Related => return period,
+    }
+    (start <= end).then_some((start, end))
 }
 
 #[cfg(test)]
@@ -270,6 +335,7 @@ pub(super) fn indexed(
     let query = Query::parse(request.question, request.today);
     let mut result = NoteSearch {
         period: query.period,
+        linked_only: query.linked_only,
         ..NoteSearch::default()
     };
     if query.invalid_date || (query.current && request.current_page.is_none()) {
@@ -278,7 +344,7 @@ pub(super) fn indexed(
     }
     let only_page = request
         .current_page
-        .filter(|_| query.current && !query.similar);
+        .filter(|_| query.current && !query.similar && !query.linked_only);
     // A comparison may use today's note to find examples from another period.
     let notes = collect(
         cache,
@@ -305,23 +371,30 @@ pub(super) fn indexed(
                 result.needs_target = true;
                 return result;
             };
-            let (start, end) = query.period.unwrap_or((NaiveDate::MIN, NaiveDate::MAX));
-            result.period = Some(match direction {
-                FollowUp::After => (start.max(day.succ_opt().unwrap_or(day)), end),
-                _ => (start, end.min(day.pred_opt().unwrap_or(day))),
-            });
-            if result.period.is_some_and(|(a, b)| a > b) {
+            result.period = anchored_period(query.period, day, direction);
+            if result.period.is_none() {
                 result.needs_target = true;
-                result.period = None;
                 return result;
             }
+        }
+        result.thread_topics = ranking::thread_topics(anchor);
+        if !query.aggregate && !result.thread_topics.is_empty() {
+            let mut selected =
+                expansion::neighbours(&notes, anchor, &result.thread_topics, &query, result.period);
+            result.truncated = selected.len() > MAX_NOTES;
+            selected.truncate(MAX_NOTES);
+            selected.sort_by_key(|&(i, _)| (notes[i].date.is_none(), notes[i].date, i));
+            result.notes = selected
+                .into_iter()
+                .map(|(i, reason)| evidence(&notes[i], reason, &query.terms))
+                .collect();
+            return result;
         }
         let related_by_text = if anchor.topics.is_empty() {
             ranking::similar(&notes, &[anchor], &query, request.semantic)
         } else {
             vec![]
         };
-        result.thread_topics = ranking::thread_topics(anchor);
         let related: Vec<_> = notes
             .iter()
             .filter(|n| {
@@ -355,6 +428,26 @@ pub(super) fn indexed(
             result.needs_target = true;
             return result;
         };
+        if query.linked_only {
+            if !page.page_id.is_page_backed() {
+                result.needs_target = true;
+                return result;
+            }
+            // An empty materialized Page can still have many backlinks.
+            // Only a real reference counts, never just a child filename.
+            // Treat repeated and nested links as one source outline.
+            let target = &page.page_id;
+            result.thread_topics.insert(target.clone());
+            let linked: Vec<_> = notes
+                .iter()
+                .filter(|n| n.link_to(target).is_some())
+                .collect();
+            if query.aggregate {
+                result.aggregate = Some(count_topics(&linked));
+            }
+            ordered(linked, "linked reference", &query.terms, &mut result);
+            return result;
+        }
         let selected: Vec<_> = notes
             .iter()
             .filter(|note| {
@@ -375,6 +468,15 @@ pub(super) fn indexed(
         if !query.similar {
             ordered(selected, "current", &query.terms, &mut result);
             return result;
+        }
+        if query.past
+            && let Some(day) = selected.iter().filter_map(|n| n.date).min()
+        {
+            result.period = anchored_period(query.period, day, FollowUp::Before);
+            if result.period.is_none() {
+                result.needs_target = true;
+                return result;
+            }
         }
         let similar = ranking::similar(&notes, &selected, &query, request.semantic);
         result.truncated = similar.len() > MAX_NOTES;
@@ -421,7 +523,7 @@ pub(super) fn indexed(
         .filter(|_| !query.project || request.current_page.is_none() || seeds.is_empty())
         .map(|search| search.augment(&notes, &mut seeds, request.question))
         .unwrap_or_default();
-    let mut selected = ranking::expand(&notes, &seeds, query.timeline);
+    let mut selected = expansion::expand(&notes, &seeds, &query);
     result.truncated = selected.len() > MAX_NOTES;
     selected.truncate(MAX_NOTES);
     if query.timeline {
@@ -666,7 +768,7 @@ mod tests {
         assert_eq!(stats.total, 30);
         assert_eq!(stats.topics, vec![(PageId::new(["Topic"]).unwrap(), 30)]);
         assert!(result.truncated);
-        assert_eq!(result.notes.len(), MAX_NOTES);
+        assert_eq!(result.notes.len(), MAX_EXAMPLES);
         assert_eq!(
             result
                 .notes
