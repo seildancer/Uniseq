@@ -51,6 +51,16 @@ footer,.limit{color:#53676b;font-size:13px}footer{margin-top:20px}
 #atlas{margin-bottom:12px}
 @media(max-width:650px){.event{grid-template-columns:70px 1fr}.event strong{grid-column:2}select{max-width:100%}}
 @media print{main{padding:0}.lanes>div,.decisions>div,aside,.trace{break-inside:avoid}button[aria-pressed=false]{display:none}*{print-color-adjust:exact}}
+#runtime{margin:18px 0;padding:clamp(14px,3vw,28px);background:#102f35;border-radius:16px;color:#fff;overflow-wrap:anywhere}
+#runtime small,#runtime b{color:#82e0c9}
+#runtime p{color:#d1e1e1;font-size:14px}
+#runtime ol{padding:0;list-style:none}
+#runtime li{border-top:1px solid #35545b;padding:12px 0;display:grid;grid-template-columns:minmax(140px,24%) 1fr;gap:8px}
+#runtime pre{background:#0a2227;color:#d8faf1;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 monospace;border-radius:8px}
+#runtime details{background:transparent;color:inherit;border:0;padding:0}
+#runtime summary{color:#82e0c9}
+#runtime h2{font-size:clamp(19px,3vw,26px)}
+@media(max-width:620px){#runtime li{grid-template-columns:1fr}}
 </style>
 <main>
 <header><div><small>UNISEQ　/　SYSTEM MAP</small><h1>AI Chat 아키텍처</h1></div><nav aria-label="대화 방식 비교"><button aria-pressed="true">일반 채팅</button><button aria-pressed="false">임시 채팅</button></nav></header>
@@ -89,6 +99,15 @@ footer,.limit{color:#53676b;font-size:13px}footer{margin-top:20px}
 <div><small>근거 판단</small><p id="evidence"></p></div>
 <div><small>기억 처리</small><p id="selected"></p></div>
 </div>
+<section id="runtime">
+<small>REQUEST TRACE　/　선택한 질문의 실행 예시</small>
+<h2 id="calls" aria-live="polite"></h2>
+<p>인사나 임시 채팅도 먼저 계획을 요청합니다. 아래는 정상 실행을 가정한 모의 예시입니다. 위에서 상황이나 설정을 바꿔 보세요.</p>
+<ol id="sequence"></ol>
+<details open><summary>계획 모델의 JSON 출력 예시 보기</summary><pre id="intent"></pre></details>
+<p>계획 요청은 15초 뒤 시간 초과됩니다. 요청 실패 시 단어 검색으로 이어가며 이번 턴의 기억은 저장하지 않습니다. 날짜나 인용 검증에 실패하면 대상을 되묻습니다.</p>
+<p>횟수는 앱이 보내는 요청 기준입니다. 첫 답변 요청에서 도구 옵션 오류가 발생하면 도구 없이 한 번 재시도할 수 있습니다. Web은 OpenAI가 실행하는 도구이며 서비스 내부 호출은 세지 않습니다.</p>
+</section>
 <div id="atlas">
 <div class="event"><time>25.11.10</time><span>[[Uniseq/Chat]] · 범위 선택 기능을 추가했다.</span><strong>작년 11월에 실행한 작업</strong></div>
 <div class="event"><time>26.10.28</time><span>[[Uniseq/Chat]] · 다음 달에 자동 검색을 검토하자.</span><strong>계획 · 실행 여부는 미확인</strong></div>
@@ -132,6 +151,43 @@ const semantic=document.getElementById('semantic');
 const web=document.getElementById('web');
 const buttons=document.querySelectorAll('nav button');
 const set=(id,value)=>document.getElementById(id).textContent=value;
+function trace(n,temp,embed,question){
+  const mode=['timeline','aggregate','timeline','clarify','explore','conversation'][n];
+  const vector=embed && ['timeline','explore','lookup'].includes(mode);
+  const plan={mode,keywords:[['Uniseq'],[],['채팅'],[],['검색','비용'],[]][n],
+    alternatives:[['roadmap'],[],['chat'],[],['cost','pricing'],[]][n],
+    periods:n<2?[2025,2026].map(y=>({start:y+'-11-01',end:y+'-11-30'})):[],
+    strict:n===1,page:n===1?'Uniseq/Chat':'',relation:n===2?'after':'independent',source:n===2?1:0};
+  if(!temp)plan.memory=n===5?{quote:question,kind:'language'}:null;
+  set('intent',JSON.stringify(plan,null,2));
+  set('calls','LLM '+(n===4?4:2)+'회　·　임베딩 '+Number(vector)+'회　·　추가 로컬 탐색 '+(n===4?2:0)+'회');
+  const list=document.getElementById('sequence');
+  list.replaceChildren();
+  function row(name,description){
+    const li=document.createElement('li'),label=document.createElement('b'),body=document.createElement('p');
+    label.textContent=name;body.textContent=description;li.append(label,body);list.append(li);
+  }
+  row('LOCAL · run_ai_chat','세션을 열고 최근 대화를 최대 20개 메시지와 16,000자로 제한합니다. 편집 중인 페이지와 커서는 입력하지 않습니다.');
+  row('LLM 1 · POST /responses','ai/plan.rs에서 선택한 모델에 질문, 최근 대화, 로컬 날짜, 직전 인용 번호를 보냅니다. 도구 없이 strict JSON 응답을 기다립니다. '+(temp?'기억 필드를 제외합니다.':'이번 발언에서 기억할 한 줄도 같은 요청에서 선택합니다.'));
+  if(vector)row('POST /embeddings','ai_index.rs에서 질문과 캐시에 없는 본문 조각 최대 256개를 한 번에 보냅니다. text-embedding-3-small의 512차원 벡터를 받습니다. 캐시가 모두 채워져도 질문은 보냅니다. 검색할 본문이 없으면 생략합니다.');
+  row('LOCAL · '+mode,[
+    'FTS5로 한 번 검색하고 두 해의 11월을 따로 순위화합니다. 기간 밖 기록은 가장 가까운 구간에 배정하고 연결된 전후 기록도 섞습니다.',
+    '두 기간을 따로 계산합니다. 해당 Page나 하위 Page를 참조한 최상위 블록을 중복 없이 센 뒤 예시를 최대 20개 뽑습니다.',
+    '직전 [1]의 위치와 지문을 검증합니다. 기록일 다음 날부터 같은 주제와 하위 Page의 기록을 추적합니다.',
+    '노트 검색과 기억 조회를 생략합니다. 대상을 확인하라는 안내를 답변 모델에 전달합니다.',
+    '최대 네 개의 시작점에서 연결된 기록을 확장합니다. 첫 후보에 비용과 구현 변경 사이의 인과관계가 불분명한 상황입니다.',
+    '노트 검색을 생략합니다. 이 결정은 LLM 1의 결과이므로 계획 요청 자체는 이미 발생했습니다.'
+  ][n]+(vector?' 어휘와 벡터 순위를 RRF로 결합합니다.':''));
+  if(!temp && n!==3)row('LOCAL · recall','세션 목록과 파일 메타데이터를 확인하고 바뀐 파일만 다시 읽습니다. 수동 메모, 공통 선호, 관련 발언을 최대 12,000자로 묶습니다.');
+  row('LLM 2 · POST /responses','최근 대화, 이번 근거 최대 72,000자, 적용 가능한 기억과 질문을 보내 스트리밍을 시작합니다. '+(web.checked?'Web 사용을 허용합니다. ':'Web은 꺼져 있습니다. ')+(n===4?'예시에서는 explore_notes 호출을 반환합니다.':([1,3,5].includes(n)?'추가 노트 도구 없이 답합니다.':'이 예시에서는 바로 답합니다.')));
+  if(n===4){
+    row('LOCAL · search','explore_notes({mode:"search", source:0, keywords:"pricing", near:""}) → 새 발췌와 출처 번호를 반환합니다.');
+    row('LLM 3 · POST /responses','기존 입력에 모델 출력과 function_call_output을 덧붙여 다시 보냅니다. 웹 도구는 제거합니다. 예시에서는 새 출처 [2]의 링크를 요청합니다.');
+    row('LOCAL · links','explore_notes({mode:"links", source:2, keywords:"", near:""}) → 역링크와 하위 Page를 추적합니다. 추가 탐색은 회당 최대 8개, 12,000자입니다.');
+    row('LLM 4 · POST /responses','두 번째 결과를 추가하고 tool_choice를 none으로 고정해 최종 답변을 받습니다. 추가 탐색을 한 번만 하면 LLM 3에서 끝납니다.');
+  }
+  row('LOCAL · commit',temp?'메시지와 인용은 메모리에만 남습니다.':'답변에서 실제 인용 번호를 확인합니다. 검증된 기억과 대화를 같은 세션 JSON에 한 번에 저장합니다. 별도 기억용 LLM 호출은 없습니다.');
+}
 function render(temp){
   buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(temp))));
   semantic.disabled=temp;
@@ -156,6 +212,7 @@ function render(temp){
     ['이제부터 한국어로 답해 줘', '현재 요청에 맞춰 한국어로 답합니다.','응답 언어 변경에는 노트 인용이 필요하지 않습니다.','이전에 저장한 전역 언어 선호와 충돌하면 사용자가 기억을 정리할 때까지 해당 선호를 보류합니다.']
   ][n];
   set('question','“'+steps[0]+'”');set('anchor',steps[1]);set('evidence',steps[2]);set('selected',temp?'임시 채팅은 모든 공유 기억을 제외합니다.':steps[3]);
+  trace(n,temp,embed,steps[0]);
   document.getElementById('atlas').hidden=n>1;
   document.querySelectorAll('.event').forEach((row,i)=>{
     row.classList.toggle('rejected',n===1 && (i===1 || i===3));
