@@ -7,7 +7,6 @@ mod page_id;
 mod parser;
 mod read;
 mod retrieval;
-pub use retrieval::NoteEvidence;
 mod search;
 mod session;
 mod span;
@@ -29,6 +28,7 @@ pub use read::{
     OutgoingPageRefSnapshot, PageContentSnapshot, PageDetail, PageSummary, RefHighlightSnapshot,
     WorkspaceReadApi,
 };
+pub use retrieval::{NoteEvidence, NoteLocator, NoteQuery, NoteSearch, NoteVectors, SemanticQuery, TopicCounts};
 pub use search::{SearchMatchField, SearchOptions, SearchResponse, SearchResult, SearchScope};
 pub use session::{
     WatcherFallbackReason, WatcherMode, WorkspaceEvent, WorkspaceSearch, WorkspaceSession,

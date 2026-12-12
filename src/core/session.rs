@@ -69,8 +69,23 @@ pub struct WorkspaceSearch {
 }
 
 impl WorkspaceSearch {
-    pub fn retrieve_notes(&self, query: &str) -> Vec<super::NoteEvidence> {
+    /// Only the same accessible outlines used by Auto may be embedded.
+    pub fn embedding_blocks(&self) -> std::collections::HashMap<super::FileFingerprint, String> {
+        super::retrieval::embedding_blocks(&self.state.read().unwrap().cache)
+    }
+
+    pub fn retrieve_notes(&self, query: super::NoteQuery<'_>) -> super::NoteSearch {
         super::retrieval::retrieve(&self.state.read().unwrap().cache, query)
+    }
+
+    pub fn resolve_note(&self, locator: &super::NoteLocator) -> Option<BlockHandle> {
+        let state = self.state.read().unwrap();
+        let (page, block_span) = super::retrieval::resolve(&state.cache, locator)?;
+        Some(BlockHandle {
+            source_page_id: page.page_id.clone(),
+            source_page_revision: page.fingerprint,
+            block_span,
+        })
     }
 
     pub fn search_pages(&self, query: &str, options: SearchOptions) -> SearchResponse {
@@ -2451,7 +2466,7 @@ mod tests {
         }
 
         fs::create_dir_all(workspace.root.join("nested")).unwrap();
-        workspace.write_file("nested\\A.md", "");
+        workspace.write_file("nested/A.md", "");
         thread::sleep(Duration::from_millis(200));
         session.stop_watching();
 

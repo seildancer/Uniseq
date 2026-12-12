@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { NoteNavigationContext } from "../WorkspaceContext.js";
 import StreamSingleEditor from "./StreamSingleEditor";
 import DiaryPrivacyEditor from "./DiaryPrivacyEditor.jsx";
 import { useLazyStreamDateRange } from "../hooks/useLazyStreamDateRange.js";
@@ -46,6 +47,7 @@ export default function StreamView({
   hideEmptyDates = false,
 }) {
   const isDual = streamNames.length > 1;
+  const sourceTarget = useContext(NoteNavigationContext)?.target;
   const { diaryBlurEnabled } = diaryPrivacy;
   const [focusedEditor, setFocusedEditor] = useState(null);
   const [editorReadyByKey, setEditorReadyByKey] = useState(() => new Map());
@@ -222,6 +224,12 @@ export default function StreamView({
     if (focusedEditor) {
       return;
     }
+    // The editor scrolls directly to the cited block once mounted.
+    if (sourceTarget?.source_page_id === streamPageId(streamNames[0], selectedDate)) {
+      pendingSelectedScrollRef.current = null;
+      cancelSelectedScrollFrame();
+      return;
+    }
     const dateName = pendingSelectedScrollRef.current;
     if (!dateName || !visibleDates.includes(dateName)) {
       return;
@@ -240,7 +248,7 @@ export default function StreamView({
         queueFinalSelectedScroll(dateName, generation);
       }
     }
-  }, [focusedEditor, selectedDate, visibleDates, editorReadyByKey, streamNames, streamPagesByDate]);
+  }, [focusedEditor, selectedDate, visibleDates, editorReadyByKey, streamNames, streamPagesByDate, sourceTarget]);
 
   function editorFocusRefForKey(editorKey) {
     let focusRef = editorFocusRefs.current.get(editorKey);

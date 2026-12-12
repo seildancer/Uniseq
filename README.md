@@ -130,14 +130,14 @@ AI and sync are support layers, not the core product.
 
 ### AI chat
 
-- AI chat works against your local notes.
-- You bring your own OpenAI API key in the app UI.
-- The key is saved in this device's app configuration directory and restored across restarts.
-- Choose GPT-6 Luna (default) or GPT-6.1 Sol. Workspace memory updates use GPT-6 Luna.
-- Requests use the OpenAI Responses API with response storage disabled.
-- Regular chats are stored locally.
-- Private chats stay in memory only and do not enter saved chat history.
+Open AI Chat beside a note and ask a question. You can switch from “summarize this note” to a workspace question in the same conversation. Click a numbered citation to select the original passage in a Page or Stream. Ask “what happened after [2]?” to use that citation from the last answer as a date and topic reference.
 
+- Search runs on the device and excludes Diary. It combines words, multilingual E5 embeddings, page links and dates. While indexing is incomplete, chat can still use text and links. Period counts measure distinct outlines with each page link.
+- The app bundles about 147 MB of model, tokenizer and WebAssembly assets. It loads the model in a worker for a connected chat. A rebuildable SQLite cache under `uniseq/ai/.cache/` stays on the device.
+- Enter your OpenAI API key in the app. The key stays in this device’s app configuration. Answer generation sends your question, recent chat context, relevant excerpts and any applicable memory to the OpenAI Responses API with `store: false`. Web search is available to the model. No external embedding service is required.
+- Regular chats sync through workspace files in `uniseq/ai/sessions/`. A background request to GPT-6 Luna can select exact statements from your messages as preferences and decisions. **Workspace memory** shows their source and lets you edit or forget them. Deleting a chat also removes its own saved statements. Notes in `uniseq/ai/memory.md`, including memory created by older versions, are managed separately.
+- **Temporary** skips saved conversations and workspace memory. Selected note excerpts and chat messages still go to OpenAI.
+- **Keep both chats** in the sync conflict view restores the remote version and saves your local conversation as a separate copy.
 
 ## Current Status
 

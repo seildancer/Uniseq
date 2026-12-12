@@ -1,4 +1,8 @@
-"""Local candidate-engine experiment. Reads only the synthetic Rust test fixture."""
+"""Compare synthetic candidates. --sqlite-only needs only Python's standard library.
+--fts-only also runs LanceDB without downloading a model. The full experiment
+requires lancedb, fastembed and a cached model or access to the model hub.
+Use --bundled after npm ci in web/ for offline inference with the app weights.
+"""
 import json
 import os
 from pathlib import Path
@@ -16,15 +20,6 @@ os.environ["HF_HOME"] = str(CACHE / "hf")
 os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
 os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
 os.environ["HF_HUB_DISABLE_XET"] = "1"
-
-import lancedb
-from fastembed import TextEmbedding
-from fastembed.common.model_description import ModelSource, PoolingType
-from lancedb.index import FTS
-
-E5 = "Xenova/multilingual-e5-small"
-TextEmbedding.add_custom_model(E5, PoolingType.MEAN, True, ModelSource(hf=E5),
-                              dim=384, model_file="onnx/model_quantized.onnx")
 
 
 def measure(name, cases, search):
@@ -62,16 +57,41 @@ def main():
 
     measure("SQLite FTS5", cases, fts)
     sql.close()
-    use_e5 = "--e5" in sys.argv
-    model = TextEmbedding(E5 if use_e5 else MODEL, cache_dir=str(CACHE / "models"), threads=2)
-    start = perf_counter()
-    # Keep wiki tags in FTS and the graph. Embed the prose without repeated paths.
-    prose = [re.sub(r"\[\[.*?\]\]", "", r["text"]).strip() for r in rows]
-    if use_e5:
-        prose = ["passage: " + s for s in prose]
-    for row, vector in zip(rows, model.embed(prose, batch_size=1), strict=True):
-        row["vector"] = vector.tolist()
-    print(f"Embedding {len(rows)} notes: {perf_counter() - start:.2f} s")
+    if "--sqlite-only" in sys.argv:
+        return
+
+    import lancedb
+    from lancedb.index import FTS
+
+    CACHE.mkdir(exist_ok=True, parents=True)
+    modes = ["fts"]
+    if "--fts-only" not in sys.argv:
+        modes += ["vector", "hybrid"]
+        from fastembed import TextEmbedding
+        from fastembed.common.model_description import ModelSource, PoolingType
+
+        E5 = "Xenova/multilingual-e5-small"
+        TextEmbedding.add_custom_model(E5, PoolingType.MEAN, True, ModelSource(hf=E5),
+                                      dim=384, model_file="onnx/model_quantized.onnx")
+        overrides = {}
+        if "--bundled" in sys.argv:
+            E5 = "dragonkue/multilingual-e5-small-ko-v2"
+            path = ROOT / "web/node_modules/@jee1/memento-embedding-e5-small-ko-v2/multilingual-e5-small-ko-v2"
+            if not (path / "onnx/model_quantized.onnx").is_file():
+                raise SystemExit("Install the pinned web dependencies first with npm ci --prefix web")
+            TextEmbedding.add_custom_model(E5, PoolingType.MEAN, True, ModelSource(hf=E5),
+                                           dim=384, model_file="onnx/model_quantized.onnx")
+            overrides = {"specific_model_path": str(path), "local_files_only": True}
+        use_e5 = "--e5" in sys.argv or "--bundled" in sys.argv
+        model = TextEmbedding(E5 if use_e5 else MODEL, cache_dir=str(CACHE / "models"), threads=2, **overrides)
+        start = perf_counter()
+        # Keep wiki tags in FTS and the graph. Embed the prose without repeated paths.
+        prose = [re.sub(r"\[\[.*?\]\]", "", r["text"]).strip() for r in rows]
+        if use_e5:
+            prose = ["passage: " + s for s in prose]
+        for row, vector in zip(rows, model.embed(prose, batch_size=1), strict=True):
+            row["vector"] = vector.tolist()
+        print(f"Embedding {len(rows)} notes: {perf_counter() - start:.2f} s")
     with TemporaryDirectory(dir=CACHE) as tmp:
         db = lancedb.connect(tmp)
         table = db.create_table("notes", data=rows)
@@ -89,11 +109,12 @@ def main():
                     request = table.search(vector)
             return [r["id"] for r in request.limit(4).to_list()]
 
-        for kind in ["fts", "vector", "hybrid"]:
+        for kind in modes:
             measure(f"Lance {kind}", cases, lambda q: search(q, kind))
         # A nearest neighbour exists even for an entirely new topic.
         query = next(c["query"] for c in fixture["cases"] if c["name"] == "new-topic")
-        print("Unrelated query, unfiltered hybrid:", search(query, "hybrid"))
+        if "hybrid" in modes:
+            print("Unrelated query, unfiltered hybrid:", search(query, "hybrid"))
         table.update(where="id = 'other'", values={"text": "revisionmarker"})
         assert search("revisionmarker", "fts") == ["other"]
         table.delete("id = 'other'")

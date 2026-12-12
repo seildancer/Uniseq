@@ -8,6 +8,11 @@ import {
   beginAiChatResponse,
   createClosedAiChatState,
   applyOpenedAiChatSession,
+  applySyncedAiChatSession,
+  aiChatView,
+  editorByteOffset,
+  linkNoteCitations,
+  sourceSelection,
   applyLoadedAiChatSession,
   createOpeningAiChatState,
   normalizeAiChatModel,
@@ -148,7 +153,6 @@ test("retry replaces the failed turn without duplicating questions or losing the
     "Earlier answer",
   );
   const sending = beginAiChatResponse(prior, "Failed question", "first");
-test("loading a legacy chat restores messages without reviving its scope", () => {
   const failed = {
     ...appendAiChatDelta(sending, "first", "Partial"),
     sending: false,
@@ -165,6 +169,7 @@ test("loading a legacy chat restores messages without reviving its scope", () =>
   assert.equal(retry.error, "");
 });
 
+test("loading a legacy chat restores messages without reviving its scope", () => {
   const failed = {
     ...beginAiChatResponse(
       createClosedAiChatState(),
@@ -214,4 +219,57 @@ test("resolveAiChatModel selects a model present in the current catalog", () => 
   assert.equal(resolveAiChatModel("gpt-5-luna", models), "gpt-6.1-luna");
   assert.equal(resolveAiChatModel("gpt-6.1-terra", models), "gpt-6.2-sol");
   assert.equal(resolveAiChatModel("gpt-6-luna", []), "");
+});
+
+test("auto search takes the current editor position without exposing Diary or guessing between streams", () => {
+  const today = "2026_12_11";
+  const dual = { kind: "stream_dual", dateName: today };
+  const read = () => ({ cursor: 8, revision: { content_hash: "999" } });
+  const page = { kind: "page", pageId: "pages:Ideas" };
+  const work = { pageId: "stream:work/2026_12_10", read };
+  const secret = { pageId: "stream:DiArY/2026_12_11", read: () => assert.fail("read Diary") };
+  assert.deepEqual(aiChatView(dual, null, today), { today });
+  assert.deepEqual(aiChatView(dual, secret, today), { today });
+  assert.deepEqual(aiChatView(dual, work, today), { today, page_id: work.pageId, ...read() });
+  assert.deepEqual(aiChatView(page, work, today), { today, page_id: page.pageId });
+  assert.deepEqual(aiChatView(page, { pageId: page.pageId, read }, today), { today, page_id: page.pageId, ...read() });
+});
+
+test("a source selects the correct CodeMirror range with mixed line endings and multibyte text", () => {
+  const prefix = "- 안녕🌐\r\n";
+  const hit = "- second\n  - 📝";
+  const text = prefix + hit + "\r\n- third";
+  const length = (value) => new TextEncoder().encode(value).length;
+  const revision = { len_bytes: length(text), content_hash: "123" };
+  const handle = { block_span: { start: length(prefix), end: length(prefix + hit) }, source_page_revision: revision };
+  const anchor = prefix.length - 1;
+  assert.equal(editorByteOffset(text, anchor), length(prefix));
+  assert.deepEqual(sourceSelection(text, revision, handle), { anchor, head: anchor + hit.length });
+  assert.equal(sourceSelection(text, { ...revision, content_hash: "124" }, handle), null);
+  assert.equal(sourceSelection(text, revision, { ...handle, block_span: { start: 3, end: 4 } }), null);
+});
+
+test("only validated answer citations become buttons, leaving Markdown links and code alone", () => {
+  const text = { type: "text", value: "Evidence [2] [1] [9]" };
+  const elements = ["a", "code", "pre"].map((tagName) => ({ tagName, children: [text] }));
+  const tree = { children: [...elements, text] };
+  linkNoteCitations(tree, [{ number: 2, cited: true }, { number: 1, cited: false }]);
+  assert.deepEqual(tree.children.filter((n) => n.tagName === "button").map((n) => n.properties.sourceNumber), [2]);
+  assert.ok(elements.every((el) => el.children[0] === text));
+});
+
+test("sync refresh keeps unsent text and cannot replace a temporary or in-flight conversation", () => {
+  const current = { ...createClosedAiChatState(), sessionId: "saved", draft: "Unsent" };
+  const next = { session_id: "saved", title: "New title", messages: [{ role: "user", content: "Synced" }] };
+  const updated = applySyncedAiChatSession(current, "saved", next);
+  assert.equal(updated.draft, current.draft);
+  assert.equal(updated.isOpen, false);
+  assert.deepEqual(updated.messages, next.messages);
+  for (const state of [{ ...current, isPrivate: true }, { ...current, sending: true }, { ...current, sessionId: "another" }]) {
+    assert.equal(applySyncedAiChatSession(state, "saved", next), state);
+  }
+  const deleted = applySyncedAiChatSession(updated, "saved", null);
+  assert.equal(deleted.draft, current.draft);
+  assert.equal(deleted.sessionId, "");
+  assert.deepEqual(deleted.messages, []);
 });

@@ -956,3 +956,88 @@
   color: var(--muted);
   text-align: center;
 }
+
+.ai-citation,
+.ai-note-sources button {
+  appearance: none;
+  border: 0;
+  color: var(--accent);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-citation {
+  padding: 0 2px;
+  font-weight: 600;
+  font-size: 0.9em;
+}
+
+.ai-note-sources {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.ai-note-sources summary {
+  cursor: pointer;
+  padding-block: 3px;
+}
+
+.ai-note-sources button {
+  display: block;
+  padding: 5px 0;
+  overflow-wrap: anywhere;
+}
+
+.ai-citation:hover,
+.ai-note-sources button:hover {
+  text-decoration: underline;
+}
+
+.ai-memory {
+  line-height: 1.55;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.ai-memory h2 {
+  margin: 1.4rem 0 0.25rem;
+  font-size: 0.96rem;
+}
+.ai-memory p {
+  white-space: pre-wrap;
+  margin: 0.5rem 0;
+}
+.ai-memory summary,
+.ai-memory small {
+  color: var(--muted);
+  font-size: 0.79rem;
+}
+.ai-memory summary {
+  cursor: pointer;
+}
+.ai-memory article {
+  padding-block: 0.65rem;
+  border-bottom: 1px solid var(--line);
+}
+.ai-memory-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.85rem;
+  margin-block: 0.35rem;
+}
+.ai-memory textarea {
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.5rem;
+  margin-top: 0.6rem;
+  resize: vertical;
+}

@@ -40,6 +40,12 @@ The app stores this identity in `uniseq/sync-config.json` inside the local works
 
 `uniseq/sync-config.json`, `uniseq/sync-auth.json`, and `uniseq/sync-state.json` are local client files. The Uniseq client excludes them from file sync. The bearer token, when present, is stored in `uniseq/sync-auth.json` and is never uploaded by the sync scanner.
 
+### AI chat files
+
+Regular conversations under `uniseq/ai/sessions/` and the owner’s `uniseq/ai/memory.md` use the same file protocol as other workspace files. Each session JSON contains its own source references, saved statements and processing checkpoint. A conversation can therefore be resumed from a single synced file. Temporary conversations have no session file. The OpenAI key stays in device configuration.
+
+The client excludes `uniseq/ai/.cache/` in both directions, including initial download. The local embedding database is rebuilt from accessible notes on each device. Services should omit this directory from listings. The client detects competing edits and deletion versus edit conflicts. For two readable versions of the same conversation, the owner can retain the remote version at its current path and save the local version under a new session ID.
+
 ## Service Discovery
 
 Before listing workspaces, the client checks the account root for a discovery document:

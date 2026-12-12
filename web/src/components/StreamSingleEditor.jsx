@@ -86,11 +86,6 @@ export default function StreamSingleEditor({
     onReadyChangeRef.current?.(!loading);
   }, [loading]);
 
-  const createdRefreshSentRef = useRef(Boolean(existingPageId));
-  useEffect(() => {
-    createdRefreshSentRef.current = Boolean(existingPageId);
-  }, [existingPageId, streamName, dateName]);
-
   if (loading) {
     return null;
   }
@@ -105,13 +100,7 @@ export default function StreamSingleEditor({
       onNavigate={onNavigate}
       onConflict={handleConflictReload}
       onSyncReload={handleSyncReload}
-      onPersisted={() => {
-        if (createdRefreshSentRef.current) {
-          return;
-        }
-        createdRefreshSentRef.current = true;
-        handlePersisted();
-      }}
+      onPersisted={handlePersisted}
       focusEditorRef={focusEditorRef}
       onFocusChange={onFocusChange}
     />

@@ -1,0 +1,35 @@
+{
+  "notes": [
+    ["work/2026_06_01.md", "I barely slept last night after drinking espresso."],
+    ["work/2026_06_02.md", "The flight to Seoul got cancelled by the storm."],
+    ["work/2026_06_03.md", "주택담보 대출 금리가 올라 은행에 상담 예약."],
+    ["work/2026_06_04.md", "The morning jog is helping my stamina."],
+    ["work/2026_06_05.md", "자전거 타이어에 바람을 넣고 체인을 고쳤다."],
+    ["work/2026_06_06.md", "여권 유효기간이 만료되기 전에 갱신할 것."],
+    ["work/2026_06_07.md", "I left my umbrella in a taxi."],
+    ["work/2026_06_08.md", "동네 도서관의 토요일 이용 시간이 줄었다."],
+    ["ideas/2026_06_09.md", "We cannot afford the rent increase. Need a cheaper flat."],
+    ["ideas/2026_06_10.md", "기타 줄을 교체하니 소리가 훨씬 맑아졌다."],
+    ["ideas/2026_06_11.md", "I took a photo of autumn leaves near the lake."],
+    ["diary/2026_06_12.md", "PRIVATE_CANARY 커피가 수면에 어떤 영향을 줬어?"]
+  ],
+  "queries": [
+    ["커피가 수면에 어떤 영향을 줬어?", "espresso"],
+    ["기상 악화 때문에 비행 일정을 바꾼 적 있어?", "flight"],
+    ["What happened to my mortgage?", "대출"],
+    ["달리기가 체력에 도움이 된다고 했나?", "jog"],
+    ["What repairs did I do on my bicycle?", "자전거"],
+    ["Did I need to renew a travel document?", "여권"],
+    ["우주선의 궤도 계산은?", null],
+    ["방사선 폐기물 처리 규칙", null]
+  ],
+  "holdout": [
+    ["어디에 우산을 두고 내렸지?", "umbrella"],
+    ["Is the library still open as long on weekends?", "도서관"],
+    ["주거비를 줄일 방법이 필요했나?", "rent"],
+    ["What made my instrument sound clearer?", "기타"],
+    ["가을에 호숫가에서 뭘 촬영했지?", "photo"],
+    ["폐업한 서점이 어디야?", null],
+    ["When did we discuss polar bears?", null]
+  ]
+}

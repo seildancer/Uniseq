@@ -130,12 +130,15 @@ export function useStreamDocumentState({
     loading: loading || clearingRemovedPage,
     handleConflictReload,
     handleSyncReload,
-    handlePersisted: () => {
-      if (!existingPageId && backedPageId === fallbackPageId) {
+    handlePersisted: (updated, options) => {
+      // The editor needs its committed revision to validate a cursor or citation.
+      if (options?.applyText !== false) setBackedText(updated.text);
+      setBackedRevision(updated.revision);
+      if (!existingPageId && backedPageId === fallbackPageId && !skipNextExistingPageHydrationRef.current) {
         loadedPageIdRef.current = fallbackPageId;
         skipNextExistingPageHydrationRef.current = true;
+        void onRefresh?.();
       }
-      void onRefresh?.();
     },
   };
 }

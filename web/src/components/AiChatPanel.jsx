@@ -6,9 +6,11 @@ import {
   useRef,
   useState,
 } from "react";
+import AiMemory from "./AiMemory.jsx";
 import ReactMarkdown from "react-markdown";
 import breaks from "remark-breaks";
 import gfm from "remark-gfm";
+import { linkNoteCitations, sourceLabel } from "../utils/aiChat.js";
 import "./AiChatPanel.css";
 import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
@@ -35,6 +37,7 @@ const ICON_PATHS = {
   plus: "M10 4v12M4 10h12",
   chevron: "m6 8 4 4 4-4",
   back: "m11 5-5 5 5 5M6 10h10",
+  memory: "M3 3h10a3 3 0 0 1 3 3v11H6a3 3 0 0 1-3-3V3Zm0 11a3 3 0 0 1 3-3h10M7 6h5M7 8h3",
   history: "M3 6v4h4M3.6 10a6.5 6.5 0 1 1 1.8 4.5M10 6v4l3 2",
   send: "M10 16V4M5 9l5-5 5 5",
   stop: "M6 6h8v8H6z",
@@ -236,7 +239,19 @@ function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, model
   );
 }
 
-const ChatMessage = memo(function ChatMessage({ message, streaming, onSave }) {
+const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, onOpenSource }) {
+  const sources = !streaming && message.role === "assistant" ? message.sources ?? [] : [];
+  const cited = sources.filter((source) => source.cited);
+  const candidates = sources.filter((source) => !source.cited);
+  const citationButton = ({ node, children }) => {
+    const source = cited.find((s) => s.number === node.properties.sourceNumber);
+    if (!source) return children;
+    return (
+      <button type="button" className="ai-citation" title={sourceLabel(source)}
+        aria-label={`Open source ${source.number}, ${sourceLabel(source)}`}
+        onClick={() => onOpenSource(source)}>{children}</button>
+    );
+  };
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const copyTimerRef = useRef(null);
@@ -259,7 +274,11 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave }) {
     <article className={`ai-message ai-message--${message.role}`}>
       <div className="ai-message-body">
         {message.content ? (
-          <ReactMarkdown remarkPlugins={markdownPlugins} components={markdownComponents}>
+          <ReactMarkdown
+            remarkPlugins={markdownPlugins}
+            rehypePlugins={cited.length ? [() => (tree) => linkNoteCitations(tree, cited)] : []}
+            components={cited.length ? { ...markdownComponents, button: citationButton } : markdownComponents}
+          >
             {message.content}
           </ReactMarkdown>
         ) : (
@@ -273,9 +292,21 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave }) {
           <span className="ai-stream-cursor" aria-hidden="true" />
         )}
       </div>
+      {[["Cited notes", cited], ["Other notes provided", candidates]].map(([title, items]) =>
+        items.length > 0 && (
+          <details className="ai-note-sources" key={title}>
+            <summary>{title} ({items.length})</summary>
+            {items.map((source) => (
+              <button key={source.number} type="button" onClick={() => onOpenSource(source)}>
+                <span>[{source.number}]</span> {sourceLabel(source)}
+              </button>
+            ))}
+          </details>
+        )
+      )}
       {message.references && !streaming && (
         <details className="ai-message-body">
-          <summary>References</summary>
+          <summary>Notes provided</summary>
           <p>{message.references}</p>
         </details>
       )}
@@ -302,6 +333,8 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave }) {
 });
 
 export default function AiChatPanel({
+  workspaceRoot,
+  searchStatus,
   isOpen,
   isMobile,
   isPrivate,
@@ -334,6 +367,7 @@ export default function AiChatPanel({
   onRefreshHistory,
   onRefreshModels,
   onOpenNote,
+  onOpenSource,
   onClose,
   onNewChat,
   onSelectSession,
@@ -366,6 +400,7 @@ export default function AiChatPanel({
   const needsSetup = view === "chat" && !apiKey && newThread;
   const busy = sending || loadingSession;
   function openView(nextView) {
+    if (nextView === "history") onRefreshHistory();
     previousActionRef.current = document.activeElement;
     setView(nextView);
   }
@@ -506,15 +541,16 @@ export default function AiChatPanel({
             <>
               <IconButton icon="back" label="Back to chat" onClick={returnToChat} />
               <h1 id="ai-chat-title" ref={headingRef} tabIndex={-1}>
-                {view === "history" ? "Conversations" : view === "connection" ? "Connection" : "Save to note"}
+                {view === "memory" ? "Workspace memory" : view === "history" ? "Conversations" : view === "connection" ? "Connection" : "Save to note"}
               </h1>
             </>
           )}
           {view === "chat" && (
             <nav className="ai-chat-toolbar" aria-label="Chat controls">
               {!newThread && <IconButton icon="plus" label="New chat" disabled={busy} onClick={() => newChat(false)} />}
-              {(!needsSetup || sessions.length > 0 || historyState === "error") &&
+              {!isPrivate && (!needsSetup || sessions.length > 0 || historyState === "error") &&
                 <IconButton icon="history" label="Chat history" onClick={() => openView("history")} />}
+              {!isPrivate && <IconButton icon="memory" label="Workspace memory" disabled={busy} onClick={() => openView("memory")} />}
               {canSplit && <IconButton icon="split" label="Show note beside chat" aria-pressed={split} onClick={onToggleSplit} />}
               {!needsSetup && (
                 <IconButton icon="key" label="Manage API key" onClick={() => openView("connection")} />
@@ -525,9 +561,9 @@ export default function AiChatPanel({
 
         {view === "chat" && !newThread && (previewSummary || truncated || isPrivate) && (
           <details className="ai-reference">
-            <summary>References{isPrivate ? " · Temporary chat" : ""}</summary>
+            <summary>Latest search{isPrivate ? " · Temporary chat" : ""}</summary>
             {previewSummary && <p>{previewSummary}</p>}
-            {truncated && <p>Some notes were trimmed to fit.</p>}
+            {truncated && <p>Some notes were excerpted or indexing was incomplete.</p>}
           </details>
         )}
         {needsSetup || view === "connection" ? (
@@ -546,6 +582,8 @@ export default function AiChatPanel({
               onDone={returnToChat}
             />
           )
+        ) : view === "memory" && !isPrivate ? (
+          <AiMemory key={workspaceRoot} root={workspaceRoot.replaceAll("\\", "/")} />
         ) : view === "history" ? (
           <div className="ai-history">
             {historyState === "loading" && <p role="status">Loading conversations…</p>}
@@ -557,7 +595,7 @@ export default function AiChatPanel({
             {error && <p role="alert" className="ai-error">{error}</p>}
             {deleteTarget && (
               <div className="ai-delete-confirm">
-                <p>Delete “{deleteTarget.title || "Untitled chat"}”? Workspace memory is kept.</p>
+                <p>Delete “{deleteTarget.title || "Untitled chat"}”? Memories from this chat will also be deleted. Workspace notes are kept.</p>
                 <button type="button" className="ai-text-button" onClick={() => setDeleteTarget(null)}>Cancel</button>{" "}
                 <button type="button" className="ai-text-button ai-error" disabled={busy} onClick={() => {
                   onDeleteSession(deleteTarget.session_id);
@@ -680,6 +718,7 @@ export default function AiChatPanel({
                       message.role === "assistant"
                     }
                     onSave={previewSave}
+                    onOpenSource={onOpenSource}
                   />
                 ))}
                 {error && canRetry && (
@@ -711,6 +750,7 @@ export default function AiChatPanel({
                     : responseStatus}
               </span>
             </div>
+            {searchStatus && <div className="ai-feedback" role="status">{searchStatus}</div>}
             {savedNote && (
               <div className="ai-feedback">
                 <span role="status">Note saved</span>

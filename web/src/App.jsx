@@ -1,8 +1,9 @@
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { WorkspaceContext } from "./WorkspaceContext.js";
+import { NoteNavigationContext, WorkspaceContext } from "./WorkspaceContext.js";
 import Editor from "./Editor.jsx";
 import EditorBreadcrumb, { breadcrumbItemsForPageId } from "./components/EditorBreadcrumb.jsx";
+import { startLocalSearch } from "./search/localSearch.js";
 import AiChatPanel from "./components/AiChatPanel.jsx";
 import DiaryPinReset from "./components/DiaryPinReset.jsx";
 import {
@@ -22,8 +23,10 @@ import { todayDateName } from "./utils/streamDates.js";
 import {
   DEFAULT_AI_CHAT_MODEL,
   FALLBACK_AI_CHAT_MODELS,
+  aiChatView,
   applyLoadedAiChatSession,
   applyOpenedAiChatSession,
+  applySyncedAiChatSession,
   beginAiChatResponse,
   appendAiChatDelta,
   createClosedAiChatState,
@@ -1057,6 +1060,36 @@ export default function App() {
   loadedPageIdRef.current = loadedPageId;
   const aiChatOpenSeqRef = useRef(0);
   const aiChatRequestRef = useRef("");
+  const searchRef = useRef(null);
+  const preparingRef = useRef(null);
+  const [searchStatus, setSearchStatus] = useState("");
+  const useLocalSearch = Boolean(aiChat.isOpen && aiChat.apiKey && workspaceRoot);
+  useEffect(() => {
+    setSearchStatus("");
+    if (!useLocalSearch) return;
+    const client = startLocalSearch({
+      root: workspaceRoot.replaceAll("\\", "/"),
+      temporary: aiChat.isPrivate,
+      invoke,
+      onStatus: setSearchStatus,
+    });
+    searchRef.current = client;
+    return () => {
+      client.close();
+      searchRef.current = null;
+    };
+  }, [workspaceRoot, useLocalSearch, aiChat.isPrivate]);
+  const [syncedChat, setSyncedChat] = useState(null);
+  const noteEditorRef = useRef(null);
+  const [sourceTarget, setSourceTarget] = useState(null);
+  const noteNavigation = useMemo(() => ({
+    editor: noteEditorRef,
+    target: sourceTarget,
+    revealed(target, found) {
+      setSourceTarget((pending) => pending === target ? null : pending);
+      if (!found) showNotice("The note changed. Reopen the citation to locate it again.", "ai_source_changed");
+    },
+  }), [sourceTarget]);
 
   const mobileViewportStyle = useMemo(() => (
     isMobile
@@ -1077,6 +1110,14 @@ export default function App() {
   const regularPagesById = useMemo(() => new Map(regularPages.map((page) => [page.page_id, page])), [regularPages]);
   const pagesById = useMemo(() => new Map(pages.map((page) => [page.page_id, page])), [pages]);
   const selection = selectionHistoryState.entries[selectionHistoryState.index] ?? defaultStreamSelection();
+  useLayoutEffect(() => {
+    noteEditorRef.current = null;
+    setSourceTarget((target) => {
+      if (!target) return null;
+      const page = selectionForPageId(target.source_page_id);
+      return areSelectionsEqual(page, selection) ? target : null;
+    });
+  }, [selection, workspace?.root_path]);
   const selectedPageId = selection.kind === "page" ? selection.pageId : "";
   const selectedPageIdRef = useRef(selectedPageId);
   selectedPageIdRef.current = selectedPageId;
@@ -1361,6 +1402,46 @@ export default function App() {
     }
   }
 
+  function notifySyncedChat(id) {
+    if (aiChat.isPrivate) return;
+    void refreshAiChatSessions();
+    if (id === aiChat.sessionId) setSyncedChat({ id, workspaceRoot });
+  }
+
+  useEffect(() => {
+    if (mode !== "workspace" || !workspaceRoot || aiChat.isPrivate) return;
+    let active = true;
+    const subscription = listen("ai-session-changed", ({ payload: [root, id] }) => {
+      if (active && root === workspaceRoot.replaceAll("\\", "/")) notifySyncedChat(id);
+    });
+    return () => {
+      active = false;
+      void subscription.then((stop) => stop(), () => {});
+    };
+  }, [mode, workspaceRoot, aiChat.sessionId, aiChat.isPrivate]);
+
+  useEffect(() => {
+    if (!syncedChat || aiChat.sending || aiChat.loadingSession) return;
+    const { id } = syncedChat;
+    if (aiChat.isPrivate || syncedChat.workspaceRoot !== workspaceRoot || id !== aiChat.sessionId) {
+      setSyncedChat(null);
+      return;
+    }
+    let active = true;
+    const seq = aiChatOpenSeqRef.current;
+    const apply = (session) => {
+      if (!active || seq !== aiChatOpenSeqRef.current) return;
+      setAiChat((current) => applySyncedAiChatSession(current, id, session));
+    };
+    invoke("get_ai_chat_session", { sessionId: id, refreshOnly: true })
+      .then(apply, (error) => {
+        if (error?.code === "ai_chat_session_missing") apply(null);
+        else if (active) setActionError(normalizeError(error));
+      })
+      .finally(() => { if (active) setSyncedChat(null); });
+    return () => { active = false; };
+  }, [syncedChat, workspaceRoot, aiChat.sessionId, aiChat.isPrivate, aiChat.sending, aiChat.loadingSession]);
+
   function handleCloseAiChat() {
     setAiSplitRequested(false);
     setAiChat((current) => ({ ...current, isOpen: false }));
@@ -1375,6 +1456,10 @@ export default function App() {
     const requestId = aiChatRequestRef.current;
     if (!requestId) return;
     setAiChat((current) => ({ ...current, stopping: true }));
+    if (preparingRef.current) {
+      preparingRef.current.abort();
+      return;
+    }
     try {
       await invoke("stop_ai_chat", { requestId });
     } catch (error) {
@@ -1521,6 +1606,25 @@ export default function App() {
     }
   }
 
+  async function handleOpenAiSource(source) {
+    const session = workspaceSessionRef.current;
+    const seq = aiChatOpenSeqRef.current;
+    try {
+      const target = await invoke("resolve_ai_source", {
+        root: workspace.root_path.replaceAll("\\", "/"), source,
+      });
+      if (session !== workspaceSessionRef.current || seq !== aiChatOpenSeqRef.current) return;
+      if (!target) {
+        showNotice("This source was changed, removed, or could not be identified uniquely.", "ai_source_missing");
+        return;
+      }
+      setSourceTarget(target);
+      handleNavigateToPageId(target.source_page_id);
+    } catch (error) {
+      if (session === workspaceSessionRef.current) setActionError(normalizeError(error));
+    }
+  }
+
   async function handleSubmitAiChat(event, retry = false) {
     event?.preventDefault();
     const latestUserMessage = retry ? aiChat.retryMessage : aiChat.draft.trim();
@@ -1533,8 +1637,13 @@ export default function App() {
     if (!aiChatModel) return;
     const requestId = crypto.randomUUID();
     const requestSeq = aiChatOpenSeqRef.current;
+    const view = aiChatView(selection, noteEditorRef.current, todayDateName());
     aiChatRequestRef.current = requestId;
-    setAiChat((current) => beginAiChatResponse(current, latestUserMessage, requestId, retry));
+    const preparing = new AbortController();
+    preparingRef.current = preparing;
+    // Local preparation can be stopped immediately. Once handed off to Tauri,
+    // wait for the request registration event before enabling Stop again.
+    setAiChat((current) => ({ ...beginAiChatResponse(current, latestUserMessage, requestId, retry), requestReady: true }));
     let unlisten;
     let deltaBuffer = "";
     let flushTimer;
@@ -1558,10 +1667,22 @@ export default function App() {
         // Update at most once per frame pair instead of re-rendering the workspace per token.
         if (!flushTimer) flushTimer = setTimeout(flushDeltas, 32);
       });
+      const local = await searchRef.current?.query(latestUserMessage, preparing.signal);
+      if (requestSeq !== aiChatOpenSeqRef.current) return;
+      if (preparing.signal.aborted) {
+        setAiChat((state) => state.requestId !== requestId ? state : {
+          ...state, messages: state.messages.slice(0, state.retryFromIndex),
+          draft: state.draft || latestUserMessage, sending: false, stopping: false,
+          requestId: "", retryMessage: "", retryFromIndex: null, responseStatus: "Response stopped",
+        });
+        return;
+      }
+      preparingRef.current = null;
+      setAiChat((current) => current.requestId === requestId ? { ...current, requestReady: false } : current);
       const response = await invoke("ai_chat", {
         requestId,
         sessionId: aiChat.sessionId,
-        priorMessages: [],
+        view: { ...view, ...local, root: workspace.root_path.replaceAll("\\", "/") },
         latestUserMessage,
         apiKey,
         model: aiChatModel,
@@ -1588,7 +1709,7 @@ export default function App() {
           error: "",
         };
       });
-      void refreshAiChatSessions();
+      if (!aiChat.isPrivate && requestSeq === aiChatOpenSeqRef.current) void refreshAiChatSessions();
     } catch (error) {
       flushDeltas();
       setAiChat((current) => {
@@ -1605,6 +1726,7 @@ export default function App() {
     } finally {
       clearTimeout(flushTimer);
       unlisten?.();
+      if (preparingRef.current === preparing) preparingRef.current = null;
       if (aiChatRequestRef.current === requestId) aiChatRequestRef.current = "";
     }
   }
@@ -2576,7 +2698,10 @@ export default function App() {
       const summary = await invoke("resolve_sync_conflict", { path, resolution });
       setSyncStatus(summary.status);
       setSyncConflictDetail(null);
-      if (resolution === "use_remote") {
+      if (resolution === "use_remote" || resolution === "keep_both_chats") {
+        const id = path.match(/^uniseq\/ai\/sessions\/([^/]+)\.json$/)?.[1];
+        if (id) notifySyncedChat(id);
+        if (path.startsWith("uniseq/ai/")) return;
         await loadWorkspaceLists().catch(() => { });
         if (loadedPageId) {
           await loadPageContent(loadedPageId).catch(() => { });
@@ -3983,6 +4108,7 @@ export default function App() {
 
     if (aiChatRequestRef.current) void invoke("stop_ai_chat", { requestId: aiChatRequestRef.current });
     aiChatOpenSeqRef.current += 1;
+    setSourceTarget(null);
     setAiChat((current) => createClosedAiChatState(current.apiKey, current.model));
     void refreshAiChatSessions();
   }, [mode, workspace?.root_path]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -4364,6 +4490,7 @@ export default function App() {
 
     return (
       <WorkspaceContext.Provider value={workspace.root_path}>
+        <NoteNavigationContext.Provider value={noteNavigation}>
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
           <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
           <div className={`workspace-corner-controls${showDesktopWindowControls ? " workspace-corner-controls--native" : ""}${aiChat.isOpen ? " workspace-corner-controls--chat-open" : ""}`}>
@@ -4665,6 +4792,8 @@ export default function App() {
               )}
               {isMobile || aiChat.isOpen ? (
                 <AiChatPanel
+                  searchStatus={searchStatus}
+                  workspaceRoot={workspaceRoot}
                   key={workspace.root_path}
                   isOpen={aiChat.isOpen}
                   isMobile={isMobile}
@@ -4700,6 +4829,7 @@ export default function App() {
                   historyState={aiHistoryState}
                   onRefreshHistory={() => void refreshAiChatSessions()}
                   onRefreshModels={() => setAiModelRefresh((count) => count + 1)}
+                  onOpenSource={handleOpenAiSource}
                   onOpenNote={(pageId) => {
                     handleCloseAiChat();
                     handleNavigateToPageId(pageId);
@@ -5021,8 +5151,14 @@ export default function App() {
                                     disabled={busyAction === "resolve-sync"}
                                     onClick={() => void resolveSyncConflict(syncConflictDetail.path, "use_local")}
                                   >
-                                    Use local
+                                    {syncConflictDetail.path.startsWith("uniseq/ai/") && syncConflictDetail.local_deleted ? "Delete remote file" : "Use local"}
                                   </button>
+                                  {syncConflictDetail.path.startsWith("uniseq/ai/sessions/") && syncConflictDetail.local_content && syncConflictDetail.remote_version != null && (
+                                    <button className="secondary-button" type="button" disabled={busyAction === "resolve-sync"}
+                                      onClick={() => void resolveSyncConflict(syncConflictDetail.path, "keep_both_chats")}>
+                                      Keep both chats
+                                    </button>
+                                  )}
                                   <button
                                     className="primary-button"
                                     type="button"
@@ -5308,6 +5444,7 @@ export default function App() {
           )}
           {renderSyncProgressOverlay()}
         </main>
+        </NoteNavigationContext.Provider>
       </WorkspaceContext.Provider>
     );
   }
