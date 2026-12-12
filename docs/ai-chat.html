@@ -3,118 +3,125 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Uniseq · AI Chat 아키텍처</title>
+<link rel="icon" href="../web/public/uniseq.svg">
+<meta name="description" content="Uniseq AI Chat이 질문별로 보내는 요청과 로컬 노트 검색, 기억 처리를 비교합니다.">
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#f4f6f4;color:#173338;font:15px/1.63 system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
-main{max-width:1220px;margin:auto;padding:36px 4%}
-header,nav,footer,.heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-small,b,code{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.025em}
-small,b{color:#087461}
-h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.05em;margin:4px 0}
-h2,h3{font-size:18px;letter-spacing:-.035em;margin:6px 0}
-p{margin:5px 0;color:#415960}
-nav{border-radius:12px;padding:4px;background:#e0e9e6;gap:2px}
-button,select{color:inherit;font:inherit;font-weight:650;cursor:pointer;border:0;border-radius:9px;padding:8px 14px;background:transparent}
-button[aria-pressed=true]{background:#17383f;color:white}
-select{border:1px solid #b4c6c4;background:white}
-.intro{color:#405c60;margin:6px 0 22px}
-.options{display:flex;gap:8px 24px;flex-wrap:wrap;font-size:14px}
-.options label{display:inline-flex;align-items:center;gap:5px}
-.options input{width:16px;height:16px;accent-color:#087461}
-.options label:has(:disabled){color:#687874}
-.lanes,.trace,.decisions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin:12px 0 18px}
-.lanes>div,.trace>div,.decisions>div{position:relative;background:white;border:1px solid #d5e1dd;border-radius:14px;padding:20px;font-size:14px}
-.lanes>div{border-top:4px solid #4a7379}
-.lanes>div:nth-child(2){border-color:#a9d9c8;border-top-color:#0a806a;background:#effbf6}
-.lanes>div:last-child{border-top-color:#c67637;background:#fff9f1}
-.lanes>div:last-child small{color:#96491f}
-.lanes>div:not(:last-child):after,.trace>div:not(:last-child):after{content:"→";position:absolute;right:-22px;top:47%;font-size:19px;color:#50716e}
-hr{border:0;border-top:1px solid #183a4022;margin:18px 0}
-.accent{color:#095b50;margin-top:10px}
-aside{padding:16px 22px;border-radius:13px;background:#183c42;color:#fff}
-aside p{color:#d9e9e7;font-size:14px}aside b{color:#92ebd3}
-.heading{margin:30px 0 10px}.heading h2{font-size:22px}
-.trace>div{border-left:4px solid #56877d}
-.decisions p{margin:12px 0}
-summary{cursor:pointer;padding:14px 0;font-weight:650}
-details{border-top:1px solid #cad6d4}dt{font-weight:650}dd{margin:2px 0 14px;color:#506368;font-size:14px}
-footer,.limit{color:#53676b;font-size:13px}footer{margin-top:20px}
-@media(max-width:850px){main{padding:22px 5%}.lanes,.trace,.decisions{grid-template-columns:1fr;gap:26px}.lanes>div:not(:last-child):after,.trace>div:not(:last-child):after{content:"↓";top:100%;right:48%}}
-.loop{background:#e5f1ef;border:1px solid #bbd4d0;padding:16px 22px;margin-bottom:14px;border-radius:13px}
-.loop strong{display:block;margin-top:4px;font-size:17px}
-.loop ul{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(192px,1fr));margin:10px 0;padding:0;gap:8px}
-.loop li{font-size:13px;padding:7px 10px;background:#fff;border-radius:6px}
-.loop code{color:#056251}.loop p,.event{font-size:14px}
-.event{display:grid;grid-template-columns:80px 1fr 1fr;gap:10px;background:#fff;padding:10px 16px;border-bottom:1px solid #d2e2df}
-.event strong{color:#0c6654}.event.rejected,.event.rejected strong{color:#667776;background:#f0f2ef}
-.event.rejected strong{text-decoration:line-through}.event time{font-variant-numeric:tabular-nums}
-#atlas{margin-bottom:12px}
-@media(max-width:650px){.event{grid-template-columns:70px 1fr}.event strong{grid-column:2}select{max-width:100%}}
-@media print{main{padding:0}.lanes>div,.decisions>div,aside,.trace{break-inside:avoid}button[aria-pressed=false]{display:none}*{print-color-adjust:exact}}
-#runtime{margin:18px 0;padding:clamp(14px,3vw,28px);background:#102f35;border-radius:16px;color:#fff;overflow-wrap:anywhere}
-#runtime small,#runtime b{color:#82e0c9}
-#runtime p{color:#d1e1e1;font-size:14px}
-#runtime ol{padding:0;list-style:none}
-#runtime li{border-top:1px solid #35545b;padding:12px 0;display:grid;grid-template-columns:minmax(140px,24%) 1fr;gap:8px}
-#runtime pre{background:#0a2227;color:#d8faf1;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 monospace;border-radius:8px}
-#runtime details{background:transparent;color:inherit;border:0;padding:0}
-#runtime summary{color:#82e0c9}
-#runtime h2{font-size:clamp(19px,3vw,26px)}
-@media(max-width:620px){#runtime li{grid-template-columns:1fr}}
+:root{--ink:#173338;--green:#126655;--line:#cfddd8;--paper:#f5f7f5;--tint:#e1f1ea}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 "Pretendard","Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:1180px;margin:auto;padding:32px 4% 40px}
+header,nav,footer,.heading,.options,.counts{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+small,b,code,pre,time{font:600 12.5px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.015em}
+small,b,a{color:var(--green)}
+h1,h2,h3{letter-spacing:-.04em;line-height:1.36;margin:4px 0 8px;text-wrap:balance}
+h1{font-size:clamp(26px,3vw,35px)}h2{font-size:clamp(20px,2vw,25px)}h3{font-size:17px}
+p{margin:6px 0;color:#3e565b;text-wrap:pretty}
+nav{border-radius:9px;padding:3px;background:#e1e9e6;gap:2px}
+button,select{color:inherit;font:inherit;font-weight:600;cursor:pointer;border:0;border-radius:6px;padding:8px 14px;background:transparent;transition:background-color .2s,transform .2s}
+button:hover,select:hover{background:#edf6f1}
+button:active{transform:translateY(1px)}
+nav button[aria-pressed=true]{background:var(--ink);color:white}
+:focus-visible{outline:3px solid #19826a;outline-offset:3px}
+select{border:1px solid #afc6bc;background:white;max-width:100%}
+.intro{margin:5px 0 22px}
+.options{justify-content:flex-start;gap:10px 25px;font-size:14px;padding-block:14px;border-block:1px solid var(--line)}
+.options label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.options label:first-child{margin-right:auto;gap:12px;font-weight:600}
+.options input{width:16px;height:16px;accent-color:var(--green)}
+.options label:has(:disabled){color:#607571;cursor:default}
+.heading{margin:22px 0 12px}
+#question{font-size:clamp(19px,2vw,23px)}
+.counts{justify-content:flex-start;gap:10px 26px;padding:0 0 15px;font-size:14px;line-height:1.3;font-variant-numeric:tabular-nums}
+.counts strong{color:var(--green);font-size:21px;margin-right:3px}
+#runtime{display:grid;grid-template-columns:minmax(246px,32%) minmax(0,1fr);border-block:1px solid #b4c9c0;background:white}
+#runtime ol{margin:0;list-style:none;padding:12px;background:#eaf0ed}
+#runtime li{position:relative}
+#runtime li:not(:last-child):before{content:"";position:absolute;left:22px;top:32px;height:100%;border-left:1px solid #95b7aa;pointer-events:none}
+#sequence button{width:100%;text-align:left;position:relative;display:grid;align-items:center;grid-template-columns:22px minmax(0,1fr);gap:0 10px;min-height:60px;padding:8px 12px;font-size:15px}
+#sequence button:before{content:attr(data-step);font:600 12px/22px Consolas,monospace;text-align:center;grid-row:span 2;background:#f8fcfa;border:1px solid #c2d3cd;border-radius:50%}
+#sequence button[aria-pressed=true]{background:var(--green);color:white}
+#sequence button[aria-pressed=true] b{color:#cef1e6}
+#sequence button[aria-pressed=true]:before{color:var(--green)}
+#sequence button b{font-size:11.5px}
+#inspect{min-width:0;padding:clamp(15px,2.3vw,28px);font-size:14.5px}
+#inspect a{font:600 12px/1.65 Consolas,monospace;text-underline-offset:3px}
+#inspect h3{margin:7px 0;font-size:19px}
+#inspect .meta{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+#inspect .meta small{color:#576e68;font-family:inherit;font-weight:500;font-size:12px}
+#expand{white-space:nowrap;color:var(--green);font-size:13px;padding:6px 10px;border:1px solid var(--line)}
+#inspect pre.full{max-height:none}
+#inspect pre{margin:6px 0 0;max-height:345px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:#174539;font-weight:500;font-size:13px;line-height:1.5;background:#f1f6f3;border-radius:6px;padding:14px}
+.trace,.decisions{font-size:14px}
+.trace>div,.decisions>div{display:grid;grid-template-columns:minmax(110px,24%) 1fr;align-items:baseline;gap:0 18px;padding:12px 0;border-bottom:1px solid var(--line)}
+.decisions p{grid-column:2}
+.trace>div p{margin:0}
+aside,.loop{padding:15px 20px;background:var(--tint);border-left:3px solid var(--green);margin:18px 0;font-size:14px}
+.loop strong{display:block;font-size:17px}
+.loop ul{list-style:none;display:flex;flex-wrap:wrap;gap:8px 20px;margin:8px 0;padding:0}
+.loop li{font-size:13px}.loop code{color:#056251}
+.event{display:grid;grid-template-columns:76px 1fr minmax(180px,32%);gap:10px;background:#fff;padding:10px 16px;border-bottom:1px solid #d2e2df;font-size:14px}
+.event strong{color:#0c6654}.event.rejected,.event.rejected strong{color:#61716d;background:#edf1ee}
+.event.rejected strong{text-decoration:line-through}
+#atlas{margin:16px 0}
+summary{cursor:pointer;padding:13px 0;font-weight:650}
+details{border-bottom:1px solid var(--line)}dt{font-weight:650}dd{margin:2px 0 14px;color:#475c60;font-size:14px}
+footer,.limit{color:#50676a;font-size:13px}footer{margin-top:20px}
+@media(max-width:720px){main{padding:20px 5%}.options{gap:12px 18px}.options label:first-child{width:100%}
+#runtime,.trace>div,.decisions>div{grid-template-columns:1fr}.decisions p{grid-column:1}
+#runtime ol{display:flex;gap:5px;overflow-x:auto;scroll-snap-type:x proximity;padding:10px}
+#sequence button{width:max-content;min-height:48px;padding:6px 9px;font-size:13px;grid-template-columns:18px 1fr;gap:0 6px}
+#runtime li{scroll-snap-align:start}#runtime li:before{display:none}
+#sequence button:before{font-size:11px;line-height:17px}.counts{gap:8px 15px;font-size:13px}.counts strong{font-size:18px}
+.event{grid-template-columns:65px 1fr;padding:10px}.event strong{grid-column:2}
+}
+@media(prefers-reduced-motion:reduce){button,select{transition:none}}
+@media print{main{padding:0}nav button[aria-pressed=false]{display:none}*{print-color-adjust:exact}}
 </style>
 <main>
 <header><div><small>UNISEQ　/　SYSTEM MAP</small><h1>AI Chat 아키텍처</h1></div><nav aria-label="대화 방식 비교"><button aria-pressed="true">일반 채팅</button><button aria-pressed="false">임시 채팅</button></nav></header>
-<p class="intro">질문을 입력하면 검색 범위를 자동으로 정합니다. 날짜, 태그, Page 계층을 따라 원문을 읽고 필요한 경우 추가로 탐색합니다. 아래에서 대화 방식과 검색 옵션을 바꿔 데이터가 어디로 이동하는지 확인할 수 있습니다.</p>
+<p class="intro">일반 대화는 LLM 요청 1회로 끝납니다. 노트가 필요하면 <code>search_notes</code>로 근거를 찾아 2회, 더 찾아야 하면 최대 4회입니다.</p>
 <div class="options">
-<label><input id="semantic" type="checkbox"> 의미 검색 · 이 기기의 워크스페이스 설정</label>
-<label><input id="web" type="checkbox"> 웹 검색 · 이번 메시지만</label>
+<label>질문 예시<select id="scenario">
+<option>두 시기의 사건 비교</option><option>기록 날짜로 집계</option><option>인용 이후 변화</option><option>모호한 대상</option><option>두 번 더 탐색</option><option>응답 언어 변경</option><option>일반 대화</option><option>지정한 Page 읽기</option>
+</select></label>
+<label><input id="semantic" type="checkbox">의미 검색 · 이 기기</label>
+<label><input id="web" type="checkbox">웹 검색 · 이번 메시지</label>
 </div>
-<div class="lanes">
-<div><small>01　OPENAI · 질문 해석</small>
-<h2>무엇을 비교할까?</h2>
-<p>모델이 질문에서 검색어와 다른 표현, Page, 기간, 이전 인용과의 관계를 추립니다. 예를 들어 ‘작년 11월과 올해 11월’은 오늘 날짜를 기준으로 두 기간으로 나눕니다.</p>
-<p class="accent">채팅을 연 페이지와 커서 위치는 사용하지 않습니다. ‘이 노트’의 대상이 모호하면 어느 기록을 뜻하는지 되묻습니다.</p>
-<hr><h2>대화 기록</h2><code id="sessionPath"></code><p id="authority"></p></div>
-<div><small>02　UNISEQ · 노트 검색</small>
-<h2>기록 시점과 사건 시점 구분</h2>
-<p>기기에서 기간별로 검색한 뒤 각 기간의 근거를 고르게 담습니다. 사건이 언제 일어났는지 물으면 다른 시기에 작성한 회고와 계획도 함께 찾습니다.</p>
-<p class="accent">태그와 링크를 따라 관련 Page와 하위 Page, 다른 Stream의 기록까지 읽습니다. Diary는 검색과 임베딩에서 제외합니다.</p>
-<hr><h2>검색 방식</h2><p id="engine"></p></div>
-<div><small>03　OPENAI · 근거 검토</small>
-<h2>발췌문과 인용</h2><p id="send"></p>
-<p>답변에 붙은 인용 번호를 선택하면 해당 원문의 위치와 내용이 일치하는지 확인한 뒤 노트로 이동합니다.</p>
-<hr><h2>대화에서 얻은 기억</h2><p id="recall"></p>
-<p id="model"></p></div>
+<div class="heading"><h2 id="question"></h2></div>
+<div class="counts" id="calls" aria-live="polite">
+<span><strong id="llm"></strong>회 LLM 요청</span>
+<span><strong id="local"></strong>회 로컬 노트 조회</span>
+<span><strong id="vectors"></strong>회 임베딩 요청</span>
 </div>
-<div class="loop">
-<div><small>AGENTIC RAG · 읽기 전용 도구</small><strong>근거가 부족하면 모델이 추가 탐색을 요청합니다</strong></div>
-<ul><li><code>search</code> 다른 표현으로 재검색</li><li><code>links</code> 인용의 링크·계층 추적</li><li><code>timeline</code> 앞뒤 기록 보강</li><li><code>read</code> 긴 원문 다시 읽기</li></ul>
-<p>비교할 두 시기 중 하나에 근거가 부족하면 <code>search</code>에 기준일을 지정해 가까운 날짜의 기록부터 다시 찾을 수 있습니다. 이때 명시한 기록일 제한은 유지합니다. 도구는 기기에서 실행하고 새 발췌에만 다음 번호를 붙입니다. 정확한 집계나 확인 질문이 필요하면 검색 범위를 넓히지 않습니다.</p>
+<section id="runtime" aria-label="단계별 실행 흐름">
+<ol id="sequence" aria-label="단계를 선택해 전송 내용을 확인하세요"></ol>
+<div id="inspect" aria-live="polite">
+<a id="source" target="_blank" rel="noopener"></a><h3 id="step"></h3><p id="description"></p>
+<div class="meta"><small id="format"></small><button id="expand" aria-expanded="false" aria-controls="intent">전체 보기</button></div>
+<pre id="intent" tabindex="0"></pre>
 </div>
-<aside aria-live="polite"><b id="label"></b><h2 id="storage"></h2><p id="note"></p><p id="external"></p></aside>
-<div class="heading"><div><small>TRACE　/　질문별 검색 예시</small><h2 id="question"></h2></div>
-<label>상황 선택　<select id="scenario"><option>두 시기의 사건 비교</option><option>기록 날짜로 집계</option><option>인용 이후 변화</option><option>모호한 대상</option><option>추가 탐색</option><option>응답 언어 변경</option></select></label></div>
-<div class="trace" aria-live="polite">
-<div><small>검색 계획</small><p id="anchor"></p></div>
+</section>
+<p class="limit">단계를 선택하면 관련 코드와 입력·출력 예시가 보입니다. 2026년 12월 12일 기준 가상 데이터로, 실제 API 호출이나 파일 접근은 없습니다. 모델의 선택에 따라 횟수는 달라집니다.</p>
+<div class="trace">
+<div><small>질문 해석</small><p id="anchor"></p></div>
 <div><small>근거 판단</small><p id="evidence"></p></div>
 <div><small>기억 처리</small><p id="selected"></p></div>
 </div>
-<section id="runtime">
-<small>REQUEST TRACE　/　선택한 질문의 실행 예시</small>
-<h2 id="calls" aria-live="polite"></h2>
-<p>인사나 임시 채팅도 먼저 계획을 요청합니다. 아래는 정상 실행을 가정한 모의 예시입니다. 위에서 상황이나 설정을 바꿔 보세요.</p>
-<ol id="sequence"></ol>
-<details open><summary>계획 모델의 JSON 출력 예시 보기</summary><pre id="intent"></pre></details>
-<p>계획 요청은 15초 뒤 시간 초과됩니다. 요청 실패 시 단어 검색으로 이어가며 이번 턴의 기억은 저장하지 않습니다. 날짜나 인용 검증에 실패하면 대상을 되묻습니다.</p>
-<p>횟수는 앱이 보내는 요청 기준입니다. 첫 답변 요청에서 도구 옵션 오류가 발생하면 도구 없이 한 번 재시도할 수 있습니다. Web은 OpenAI가 실행하는 도구이며 서비스 내부 호출은 세지 않습니다.</p>
-</section>
 <div id="atlas">
 <div class="event"><time>25.11.10</time><span>[[Uniseq/Chat]] · 범위 선택 기능을 추가했다.</span><strong>작년 11월에 실행한 작업</strong></div>
 <div class="event"><time>26.10.28</time><span>[[Uniseq/Chat]] · 다음 달에 자동 검색을 검토하자.</span><strong>계획 · 실행 여부는 미확인</strong></div>
 <div class="event"><time>26.11.14</time><span>[[Uniseq/Chat]] · 자동 검색을 우선하기로 결정했다.</span><strong>올해 11월의 결정</strong></div>
 <div class="event"><time>26.12.03</time><span>[[Uniseq/Chat/Search]] · 11월 말에 검색 시제품을 만들었다.</span><strong>12월 회고에 나온 11월 작업</strong></div>
 </div>
-<p class="limit">2026년 12월을 기준으로 만든 가상의 예시입니다. 이 문서에서 설정을 바꿔도 실제 앱에는 영향을 주지 않으며, 워크스페이스를 읽거나 API를 호출하지 않습니다.</p>
+<aside>
+<b id="label"></b><p><code id="sessionPath"></code></p>
+<p id="authority"></p><p id="note"></p><p id="external"></p>
+</aside>
+<div class="loop">
+<small>explore_notes</small><strong>특정 근거가 빠졌을 때 최대 두 번 더 찾습니다</strong>
+<ul><li><code>search</code> 다른 표현으로 재검색</li><li><code>links</code> 인용의 링크·계층 추적</li><li><code>timeline</code> 앞뒤 기록 보강</li><li><code>read</code> 긴 원문 다시 읽기</li></ul>
+<p>이전 결과의 인용 번호와 명시된 기록일 경계를 유지합니다. 집계는 여기서 더 찾지 않습니다. 특정 Page나 백링크만 요청했다면 일부 원문이 생략됐을 때 해당 발췌만 늘려 읽을 수 있습니다.</p>
+</div>
 <div class="heading"><div><small>DESIGN　/　구현과 한계</small><h2>검색과 기억은 어떻게 다르게 처리하나</h2></div></div>
 <div class="decisions">
 <div><h3>본문과 의미 검색</h3>
@@ -130,20 +137,21 @@ footer,.limit{color:#53676b;font-size:13px}footer{margin-top:20px}
 <p>사용자 발언을 원문과 대조하고, 중복 문구를 접습니다. 전역 응답 선호가 충돌하면 사용자가 정리할 때까지 해당 선호 적용을 보류합니다.</p>
 <p>대화를 삭제하면 해당 사본에서 추출한 기억도 사라집니다. 직접 쓴 <code>uniseq/ai/memory.md</code>와 별도 사본에 있는 발언은 유지됩니다.</p></div>
 </div>
-<details open><summary>실패하거나 근거가 부족하면</summary><dl>
-<dt>검색 계획이나 임베딩 요청이 실패한 경우</dt><dd>계획을 만들지 못하면 기본 검색으로 진행합니다. 임베딩을 쓸 수 없으면 본문과 링크로 검색합니다. 채팅 화면에 대체 검색 여부를 표시합니다.</dd>
+<details><summary>실패하거나 근거가 부족하면</summary><dl>
+<dt>도구를 지원하지 않는 경우</dt><dd>첫 요청에서 도구 관련 옵션에 HTTP 400이 오면 도구를 제거하고 한 번만 재시도합니다. 노트를 볼 수 없음을 밝히도록 지시합니다. 부분 응답이나 도구 결과는 재시도하지 않습니다.</dd>
+<dt>임베딩 실패</dt><dd>앱에서 알리고 로컬 본문과 링크 검색으로 계속합니다. 같은 턴에 임베딩을 재시도하지 않습니다.</dd>
 <dt>인용 원문이 이동하거나 삭제된 경우</dt><dd>기존 위치와 내용 지문을 확인합니다. 원문을 하나로 특정하지 못하면 이전 인용에 기대어 답하지 않도록 합니다. 이미 대화에 인용한 내용은 세션에 남을 수 있습니다.</dd>
-<dt>새 기억을 저장하지 않는 경우</dt><dd>임시 대화에서는 기억을 선별하지 않습니다. 일반 대화도 검색 계획을 받지 못했거나 발언 원문과 일치하지 않으면 이번 메시지에서 기억을 추가하지 않습니다. 이후에 이 메시지를 다시 처리하지 않습니다.</dd>
+<dt>새 기억을 저장하지 않는 경우</dt><dd>임시 대화에서는 기억을 선별하지 않습니다. 일반 대화도 답변이 중단되거나 발언 원문과 일치하지 않으면 이번 메시지에서 기억을 추가하지 않습니다. 이후에 이 메시지를 다시 처리하지 않습니다.</dd>
 <dt>검증 범위</dt><dd>합성 노트와 모의 응답으로 검색 경계, 인용, 캐시와 동기화 동작을 확인할 수 있습니다. 실제 모델의 기간 해석, 관련성 판단, 답변 품질은 별도로 평가해야 합니다.</dd>
 </dl></details>
 <details><summary>구현 파일과 데이터 경계</summary><dl>
 <dt>화면</dt><dd><code>web/src/App.jsx · web/src/components/AiChatPanel.jsx · web/src/utils/aiChat.js</code><br>워크스페이스와 오늘 날짜, 이번 메시지의 웹 검색 허용 여부를 전달합니다. 검색 진행 상황에는 작업 이름과 개수만 표시합니다.</dd>
-<dt>검색 계획</dt><dd><code>src-tauri/src/ai/plan.rs</code><br>OpenAI의 구조화된 응답에서 검색 방식, 검색어, 기간, 명시한 Page와 직전 인용 번호를 검증합니다. 한 번에 최대 네 기간을 비교합니다. 모델은 웹 검색이나 임베딩을 켤 수 없습니다.</dd>
+<dt>첫 요청과 응답</dt><dd><code>src-tauri/src/{ai,ai_tools}.rs</code><br>schemars가 Rust 타입에서 도구 스키마를 만들고 eventsource-stream이 SSE를 읽습니다. JSON은 핵심 필드만 보여 줍니다. 실제 요청의 tools는 정의 객체이며 arguments와 output은 JSON 문자열입니다. 모든 Responses 호출에 store=false를 사용합니다. 연속 요청에는 이전 입력과 암호화한 추론 항목이 포함될 수 있습니다.</dd>
 <dt>임베딩</dt><dd><code>src-tauri/src/ai_index.rs</code><br>노트를 최대 768자씩 96자를 겹쳐 나눕니다. 조각의 SHA-256 해시와 512차원 벡터를 <code>uniseq/ai/.cache/</code>의 SQLite에 저장합니다. 동의 상태와 벡터는 Uniseq 동기화 대상에서 제외됩니다. API 키를 바꾸면 의미 검색을 다시 켜야 합니다. 기능을 끄면 이 기기의 임베딩 캐시를 삭제합니다.</dd>
 <dt>검색과 근거</dt><dd><code>src/core/retrieval.rs · src/core/retrieval/ · src-tauri/src/{ai_context,ai_tools,ai}.rs</code><br>일반 조회는 최대 12개, 폭넓은 탐색은 최대 64개, 집계는 예시 최대 20개를 먼저 고릅니다. 전송 분량에 맞게 긴 원문을 줄이거나 일부를 생략할 수 있습니다.</dd>
-<dt>대화와 동기화</dt><dd><code>src-tauri/src/{ai_memory,sync}.rs · web/src/components/AiMemory.jsx</code><br>일반 대화에서는 검색 계획을 만들 때 이번 사용자 메시지에서 기억할 내용을 원문 그대로 최대 한 줄 고릅니다. 답변이 정상적으로 완료되면 출처와 함께 대화 파일에 한 번에 저장합니다. 동시 수정으로 충돌하면 두 사본을 모두 보존할 수 있습니다.</dd>
+<dt>대화와 동기화</dt><dd><code>src-tauri/src/{ai_memory,sync}.rs · web/src/components/AiMemory.jsx</code><br>일반 대화의 첫 응답이 reply_with_memory이면 답변과 함께 이번 사용자 메시지에서 기억할 내용을 원문 그대로 최대 한 줄 받습니다. 답변이 정상적으로 완료되면 출처와 함께 대화 파일에 한 번에 저장합니다. 동시 수정으로 충돌하면 두 사본을 모두 보존할 수 있습니다.</dd>
 </dl></details>
-<footer><span>API 키는 기기 설정에 저장합니다.</span><code>UNISEQ　·　AI CHAT　/　2026.12</code></footer>
+<footer><a href="../AI_CHAT_HANDOFF.md">설계와 검증 기록</a><span>API 키는 기기 설정에 저장합니다.</span><code>UNISEQ　·　AI CHAT　/　2026.12</code></footer>
 </main>
 <script>
 const scenario=document.getElementById('scenario');
@@ -151,57 +159,125 @@ const semantic=document.getElementById('semantic');
 const web=document.getElementById('web');
 const buttons=document.querySelectorAll('nav button');
 const set=(id,value)=>document.getElementById(id).textContent=value;
+const byId=id=>document.getElementById(id);
 function trace(n,temp,embed,question){
-  const mode=['timeline','aggregate','timeline','clarify','explore','conversation'][n];
-  const vector=embed && ['timeline','explore','lookup'].includes(mode);
-  const plan={mode,keywords:[['Uniseq'],[],['채팅'],[],['검색','비용'],[]][n],
-    alternatives:[['roadmap'],[],['chat'],[],['cost','pricing'],[]][n],
+  const mode=['timeline','aggregate','timeline',null,'explore',null,null,'page'][n];
+  const vector=embed && [0,4].includes(n);
+  const remember=n===5 && !temp;
+  const questionArgs={
+    mode,keywords:[['Uniseq'],[],['채팅'],[],['검색','비용'],[],[],[]][n],
+    alternatives:[['roadmap'],[],['chat'],[],['retrieval','cost'],[],[],[]][n],
     periods:n<2?[2025,2026].map(y=>({start:y+'-11-01',end:y+'-11-30'})):[],
-    strict:n===1,page:n===1?'Uniseq/Chat':'',relation:n===2?'after':'independent',source:n===2?1:0};
-  if(!temp)plan.memory=n===5?{quote:question,kind:'language'}:null;
-  set('intent',JSON.stringify(plan,null,2));
-  set('calls','LLM '+(n===4?4:2)+'회　·　임베딩 '+Number(vector)+'회　·　추가 로컬 탐색 '+(n===4?2:0)+'회');
-  const list=document.getElementById('sequence');
+    strict:n===1,page:[1,7].includes(n)?'Uniseq/Chat':'',relation:n===2?'after':'independent',source:n===2?1:0
+  };
+  const rows=[];
+  const add=(kind,title,file,fn,body,example)=>rows.push({kind,title,file,fn,body,example});
+  const api='src-tauri/src/ai.rs',host='src-tauri/src/lib.rs',tools='src-tauri/src/ai_tools.rs';
+  const call=(name,args,id='s1')=>({type:'function_call',call_id:id,name,arguments:args});
+  const result=(call_id,output)=>({type:'function_call_output',call_id,output});
+  const offered=['search_notes'];
+  if(!temp)offered.push('reply_with_memory');
+  if(web.checked)offered.push('web_search');
+  const first=mode ? call('search_notes',questionArgs) : remember ?
+    call('reply_with_memory',{reply:'네, 한국어로 답할게요.',memory:{quote:question,kind:'language'}}) :
+    {type:'output_text',text:({3:'어느 노트를 말하는지 제목이나 인용 번호를 알려 주세요.',5:'네, 한국어로 답할게요.',6:'안녕하세요. 무엇을 도와드릴까요?'})[n]};
+  add('local','대화 준비',host,'run_ai_chat',
+    '최근 메시지 최대 20개와 16,000자, 오늘 날짜, 직전 답변이 실제 인용한 번호를 준비합니다. 편집 위치나 열린 Page는 읽지 않습니다. '+
+    (temp?'임시 대화에는 공유 기억과 임베딩이 없습니다.':'수동 메모와 공통 선호, 질문에 맞는 발언을 로컬에서 조회합니다.'),
+    {question,today:'2026-12-12',previous_citations:n===2?[1]:[],private_mode:temp,web_search:web.checked});
+  add('llm',mode?'검색 요청':remember?'답변과 기억 후보':'바로 답변',api,'chat_body → answer',
+    'POST /v1/responses · 별도 계획 요청 없이 선택한 모델이 바로 응답합니다. 첫 입력에는 새 노트 발췌가 없습니다. '+
+    (mode?'모델이 search_notes 인수로 검색 범위와 기준을 전달합니다.':remember?'답변과 인용할 한 줄을 같이 받아 이 요청으로 끝냅니다.':'응답 텍스트를 바로 표시하고 끝냅니다.'),
+    {request:{stream:true,store:false,tool_choice:'auto',parallel_tool_calls:false,tools:offered},output:first});
+  if(mode){
+    add('local','검색 조건 검증',tools,'Turn::find → Search::query',
+      '도구 이름과 인수 형식, 기간 최대 4개와 날짜 순서, Page 경로, 인용 번호를 확인합니다. 범위가 잘못되면 근거 없이 오류를 반환하고 도구를 닫습니다.',
+      questionArgs);
+    if(vector)add('embedding','의미 검색 준비','src-tauri/src/ai_index.rs','request',
+      'POST /v1/embeddings · 동의를 확인한 후 질문과 미처리 조각을 최대 256개까지 한 번에 보냅니다. 본문이 모두 캐시돼도 질문 벡터는 새로 받습니다. 색인할 본문이 없으면 생략합니다.',
+      {model:'text-embedding-3-small',dimensions:512,input:[question,'캐시에 없는 첫 조각', '…']});
+    const excerpts=[
+      '[1] stream:work/2025_11_10 … 범위 선택 기능을 추가했다.\n[2] stream:work/2026_11_14 … 자동 검색을 우선하기로 결정했다.\n[3] stream:work/2026_12_03 … 11월 말에 검색 시제품을 만들었다.',
+      'Totals for 2025-11-01 through 2025-11-30 … 1 outlines\nTotals for 2026-11-01 through 2026-11-30 … 1 outlines',
+      '[1] stream:work/2026_11_14 … 자동 검색을 우선하기로 결정했다.',
+      '', '[1] pages:Uniseq/Chat … 검색 방식을 바꿨다.', '', '',
+      '[1] pages:Uniseq/Chat … 검색 설계와 근거 표시'
+    ][n];
+    const evidence=result('s1',{workspace_excerpts:excerpts,workspace_memory:''});
+    add('notes',mode+' · 노트 조회','src/core/retrieval.rs','indexed → ai_context::prepare',[
+      '두 해의 11월을 따로 순위화합니다. 다른 달의 회고와 계획은 가까운 구간에 배정합니다. 날짜 없는 Page는 별도 후보로 남깁니다.',
+      '기록일이 각 11월에 속하고 해당 Page 또는 하위 Page에 연결된 최상위 블록 전체를 셉니다. 예시는 최대 20개입니다.',
+      '직전 [1]의 위치와 지문을 대조합니다. 이 예시의 원문에는 태그가 있어 임베딩을 생략하고 그다음 날부터 해당 주제와 하위 Page를 추적합니다. 같은 날의 기록은 별도 배경입니다.',
+      '', '시작점 최대 4개에서 태그와 다른 Stream을 따라갑니다. 여기서는 바뀐 원인이 확인되지 않았다고 가정합니다.',
+      '', '', '이름으로 지정한 단일 Page의 본문을 읽습니다. 링크가 있다고 다른 Page로 확장하지 않습니다.'
+    ][n]+' 반환 예시는 일부만 표시합니다.',evidence);
+    const extra=call('explore_notes',{mode:'search',source:0,keywords:'pricing',near:''},'e1');
+    add('llm',n===4?'빠진 근거 요청':'근거로 답변',api,'answer → request_stream',
+      'POST /v1/responses · 이전 입력에 모델 출력과 같은 call_id의 도구 결과를 추가합니다. 근거는 최대 72,000자입니다. 웹과 기억 저장 도구를 제거합니다. '+
+      (n===4?'검색 비용을 다른 표현으로 다시 요청합니다.':'이 예시에서는 답변을 스트리밍하고 종료합니다.'),
+      {append:evidence,tools:[1,7].includes(n)?[]:['explore_notes'],output:n===4?extra:{type:'output_text',text:n===1?'두 해 모두 1개입니다.':'… [1]'}});
+    if(n===4){
+      const e1=result('e1',{excerpts:[{number:2,page:'stream:work/2026_11_18',text:'pricing 검토 [[Uniseq/비용]]'}],partial:false});
+      const e2=result('e2',{excerpts:[{number:3,page:'pages:Uniseq/비용',text:'월별 비용 추정'}],partial:false});
+      add('notes','search · 다른 표현',tools,'Turn::lookup','보낸 출처를 제외하고 pricing을 검색합니다. 추가 탐색은 회당 최대 8개, 12,000자입니다.',e1);
+      add('llm','관련 링크 요청',api,'answer','POST /v1/responses · 새 출처 [2]의 연결 기록을 요청합니다. 여기서 충분하면 바로 답할 수도 있습니다.',
+        {append:e1,output:call('explore_notes',{mode:'links',source:2,keywords:'',near:''},'e2')});
+      add('notes','links · 연결 기록','src/core/retrieval/explore.rs','run','출처 [2]의 원문을 재확인하고 연결된 Page와 관련 기록을 찾습니다.',e2);
+      add('llm','최종 답변',api,'answer','POST /v1/responses · 두 차례 추가 탐색 후에는 도구를 닫습니다. 확인된 내용과 불확실한 인과관계를 구분합니다.',
+        {append:e2,tool_choice:'none',tools:[],output:{type:'output_text',text:'비용 검토 기록은 있지만 [2] [3] 변경 원인은 확인되지 않습니다.'}});
+    }
+  }
+  add('local',temp?'임시 대화 갱신':'대화 저장',host,'run_ai_chat',
+    temp?'이번 대화의 메시지와 출처는 앱 메모리에서만 유지합니다.':
+      '답변에서 실제 인용한 번호를 표시하고 세션을 갱신합니다. '+(remember?'최신 사용자 발언의 한 줄 전체와 일치하는지 검증합니다.':'별도 기억 추출 요청은 없습니다.'),
+    {session:temp?'RAM':'uniseq/ai/sessions/<id>.json',new_memory:remember?'검증을 통과한 경우에만 1건':0});
+  const list=byId('sequence');
   list.replaceChildren();
-  function row(name,description){
-    const li=document.createElement('li'),label=document.createElement('b'),body=document.createElement('p');
-    label.textContent=name;body.textContent=description;li.append(label,body);list.append(li);
+  const labels={llm:'LLM',notes:'LOCAL',local:'LOCAL',embedding:'EMBEDDING'};
+  let requests=0;
+  function expand(open){
+    byId('intent').classList.toggle('full',open);
+    byId('expand').setAttribute('aria-expanded',String(open));
+    byId('expand').hidden=!open && byId('intent').scrollHeight<=byId('intent').clientHeight;
+    set('expand',open?'접기':'전체 보기');
   }
-  row('LOCAL · run_ai_chat','세션을 열고 최근 대화를 최대 20개 메시지와 16,000자로 제한합니다. 편집 중인 페이지와 커서는 입력하지 않습니다.');
-  row('LLM 1 · POST /responses','ai/plan.rs에서 선택한 모델에 질문, 최근 대화, 로컬 날짜, 직전 인용 번호를 보냅니다. 도구 없이 strict JSON 응답을 기다립니다. '+(temp?'기억 필드를 제외합니다.':'이번 발언에서 기억할 한 줄도 같은 요청에서 선택합니다.'));
-  if(vector)row('POST /embeddings','ai_index.rs에서 질문과 캐시에 없는 본문 조각 최대 256개를 한 번에 보냅니다. text-embedding-3-small의 512차원 벡터를 받습니다. 캐시가 모두 채워져도 질문은 보냅니다. 검색할 본문이 없으면 생략합니다.');
-  row('LOCAL · '+mode,[
-    'FTS5로 한 번 검색하고 두 해의 11월을 따로 순위화합니다. 기간 밖 기록은 가장 가까운 구간에 배정하고 연결된 전후 기록도 섞습니다.',
-    '두 기간을 따로 계산합니다. 해당 Page나 하위 Page를 참조한 최상위 블록을 중복 없이 센 뒤 예시를 최대 20개 뽑습니다.',
-    '직전 [1]의 위치와 지문을 검증합니다. 기록일 다음 날부터 같은 주제와 하위 Page의 기록을 추적합니다.',
-    '노트 검색과 기억 조회를 생략합니다. 대상을 확인하라는 안내를 답변 모델에 전달합니다.',
-    '최대 네 개의 시작점에서 연결된 기록을 확장합니다. 첫 후보에 비용과 구현 변경 사이의 인과관계가 불분명한 상황입니다.',
-    '노트 검색을 생략합니다. 이 결정은 LLM 1의 결과이므로 계획 요청 자체는 이미 발생했습니다.'
-  ][n]+(vector?' 어휘와 벡터 순위를 RRF로 결합합니다.':''));
-  if(!temp && n!==3)row('LOCAL · recall','세션 목록과 파일 메타데이터를 확인하고 바뀐 파일만 다시 읽습니다. 수동 메모, 공통 선호, 관련 발언을 최대 12,000자로 묶습니다.');
-  row('LLM 2 · POST /responses','최근 대화, 이번 근거 최대 72,000자, 적용 가능한 기억과 질문을 보내 스트리밍을 시작합니다. '+(web.checked?'Web 사용을 허용합니다. ':'Web은 꺼져 있습니다. ')+(n===4?'예시에서는 explore_notes 호출을 반환합니다.':([1,3,5].includes(n)?'추가 노트 도구 없이 답합니다.':'이 예시에서는 바로 답합니다.')));
-  if(n===4){
-    row('LOCAL · search','explore_notes({mode:"search", source:0, keywords:"pricing", near:""}) → 새 발췌와 출처 번호를 반환합니다.');
-    row('LLM 3 · POST /responses','기존 입력에 모델 출력과 function_call_output을 덧붙여 다시 보냅니다. 웹 도구는 제거합니다. 예시에서는 새 출처 [2]의 링크를 요청합니다.');
-    row('LOCAL · links','explore_notes({mode:"links", source:2, keywords:"", near:""}) → 역링크와 하위 Page를 추적합니다. 추가 탐색은 회당 최대 8개, 12,000자입니다.');
-    row('LLM 4 · POST /responses','두 번째 결과를 추가하고 tool_choice를 none으로 고정해 최종 답변을 받습니다. 추가 탐색을 한 번만 하면 LLM 3에서 끝납니다.');
+  byId('expand').onclick=()=>expand(!byId('intent').classList.contains('full'));
+  function select(i){
+    const item=rows[i];
+    Array.from(list.children).forEach((li,k)=>li.firstChild.setAttribute('aria-pressed',String(i===k)));
+    set('source',item.file+' · '+item.fn);
+    byId('source').href='../'+item.file;
+    set('step',item.title);
+    set('description',item.body);
+    set('format',item.kind==='llm' || item.kind==='notes' ? '주요 필드만 표시합니다. 도구 인수와 결과는 JSON으로 풀어 썼습니다.' : '입력 예시');
+    set('intent',JSON.stringify(item.example,null,2));
+    expand(false);
+    byId('intent').scrollTop=0;
   }
-  row('LOCAL · commit',temp?'메시지와 인용은 메모리에만 남습니다.':'답변에서 실제 인용 번호를 확인합니다. 검증된 기억과 대화를 같은 세션 JSON에 한 번에 저장합니다. 별도 기억용 LLM 호출은 없습니다.');
+  rows.forEach(({kind,title},i)=>{
+    const li=document.createElement('li'),button=document.createElement('button'),label=document.createElement('b');
+    label.textContent=labels[kind]+(kind==='llm'?' '+(++requests):'');
+    button.dataset.step=i+1;
+    button.append(label,document.createTextNode(title));
+    button.onclick=()=>select(i);
+    li.append(button);
+    list.append(li);
+  });
+  set('llm',requests);
+  set('local',rows.filter(r=>r.kind==='notes').length);
+  set('vectors',Number(vector));
+  select(1);
+  list.scrollLeft=0;
 }
 function render(temp){
   buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(temp))));
   semantic.disabled=temp;
   const embed=!temp && semantic.checked;
   set('sessionPath',temp?'RAM · 현재 대화만':'uniseq/ai/sessions/<id>.json');
-  set('authority',temp?'임시 대화는 세션 파일을 만들지 않습니다.':'대화와 기억을 세션 파일에 함께 저장합니다. 동기화를 켜면 다른 기기에서도 이어갈 수 있습니다.');
-  set('engine',temp?'본문과 링크로 검색합니다. 이 워크스페이스에서 의미 검색을 켰더라도 임시 대화는 임베딩을 사용하지 않습니다.':embed?'본문과 링크, OpenAI 임베딩을 함께 사용합니다. 같은 내용의 조각은 이 기기의 캐시에서 재사용합니다.':'기본 설정에서는 본문과 링크를 검색합니다. 의미 검색은 이 기기의 해당 워크스페이스에서 따로 켤 수 있습니다.');
-  set('recall',temp?'공유 기억 조회와 추출을 모두 건너뜁니다.':'사용자가 쓴 공통 메모와 질문에 관련된 기억을 참고합니다. 노트에 대한 사실은 원문에서 확인합니다.');
-  set('send',temp?'질문과 임시 대화의 최근 메시지, 선택한 발췌를 보냅니다.':'질문과 최근 메시지, 선택한 발췌와 기억을 보냅니다.');
-  set('model',temp?'현재 임시 대화 안에서는 최근 메시지를 참고합니다.':'검색 계획을 만들 때 이번 메시지에서 선호나 결정을 최대 한 줄 고릅니다. 원문과 대조한 뒤 답변이 완료되면 대화와 함께 저장합니다.');
-  set('label',temp?'TEMPORARY　/　임시 대화':'WORKSPACE　/　일반 대화');
-  set('storage',embed?'OpenAI에 검색용 노트 본문도 전송합니다':'검색용 임베딩 요청을 보내지 않습니다');
-  set('note',embed?'질문과 함께 Diary를 제외한 전체 Page와 Stream의 내용을 여러 번에 나눠 전송합니다. API 비용이 발생합니다. 이 기기에 벡터를 저장하고 이후 변경된 부분을 갱신합니다. API 키를 바꾸면 의미 검색을 다시 켜야 합니다.':'검색 계획과 답변에 OpenAI를 사용하며 채팅 내용과 선택한 노트가 기기 밖으로 전송됩니다.');
-  set('external',web.checked?'이번 메시지에서는 OpenAI가 대화와 노트 내용을 참고해 만든 검색어를 외부 검색 제공자에게 전송할 수 있습니다.':'웹 검색은 꺼져 있습니다. 웹을 검색해 달라고 입력해도 별도 허용 없이 웹 도구를 열지 않습니다.');
+  set('authority',temp?'임시 대화는 세션 파일을 만들지 않습니다.':'대화와 검증한 기억을 세션 파일에 함께 저장합니다. 동기화를 켜면 다른 기기에서도 이어갈 수 있습니다.');
+  set('label',temp?'임시 대화':'일반 대화');
+  set('note',embed?'의미 검색 동의 시 질문과 함께 Diary를 제외한 전체 Page와 Stream 본문을 여러 번에 나눠 OpenAI로 보낼 수 있습니다. 이 예시에서의 전송 횟수는 위에 표시됩니다.':'임베딩 요청이 없습니다. 질문, 최근 대화, 검색한 경우 선택된 발췌는 OpenAI에 보냅니다.');
+  set('external',web.checked?'첫 요청에서 웹 검색을 허용합니다. 대화 내용이 외부 검색어에 반영될 수 있습니다. 새 노트 발췌를 받은 후에는 웹 도구를 제거합니다. 위 숫자는 앱의 요청 횟수이며 서비스 내부 검색은 제외합니다.':'웹 검색은 이 메시지에서 꺼져 있습니다.');
   const n=scenario.selectedIndex;
   const steps=[
     ['작년 11월이랑 올해 11월에 Uniseq 개발 방향이 어떻게 달라졌어?', '두 해의 11월에 관한 근거를 따로 찾고 다른 시기에 작성한 회고도 살펴봅니다.','작년 범위 선택에서 올해 자동 검색으로 무게가 옮겨 갔습니다. 10월에는 계획이었고, 11월 말 시제품은 12월 회고에서 확인됩니다.','사용자의 응답 선호는 설명 방식에만 반영합니다. 개발 방향의 근거는 노트에서 찾습니다.'],
@@ -209,7 +285,9 @@ function render(temp){
     ['[1] 이후 채팅 기능은 어떻게 바뀌었어?', '직전 답변이 인용한 [1]을 원문과 대조한 뒤 해당 주제와 하위 Page의 후속 기록을 확인합니다.','발췌마다 기록일을 확인합니다. 같은 날의 다른 기록으로는 무엇이 먼저였는지 단정하지 않습니다.','이전 인용의 주제가 새 발췌에서도 확인되면 해당 주제의 기억을 참고할 수 있습니다.'],
     ['이 노트의 다음 계획은?', '이전 인용이나 Page 이름으로 노트를 특정할 수 없습니다.','어느 노트인지 알려 달라고 요청합니다. 열려 있는 편집 화면으로 대상을 추측하지 않습니다.','기억만으로 요청한 노트를 결정하지 않습니다.'],
     ['검색 비용 때문에 구현을 바꾼 게 맞아?', '첫 근거에 원인이 분명하지 않아 관련 비용 표현으로 재검색하고 링크를 따라갑니다.','계획과 구현은 각각 확인하되 비용 때문에 변경했다는 직접 근거가 없으면 그 한계를 밝힙니다.','관련된 다른 프로젝트의 기억을 인과관계의 근거로 쓰지 않습니다.'],
-    ['이제부터 한국어로 답해 줘', '현재 요청에 맞춰 한국어로 답합니다.','응답 언어 변경에는 노트 인용이 필요하지 않습니다.','이전에 저장한 전역 언어 선호와 충돌하면 사용자가 기억을 정리할 때까지 해당 선호를 보류합니다.']
+    ['이제부터 한국어로 답해 줘', '현재 요청에 맞춰 한국어로 답합니다.','응답 언어 변경에는 노트 인용이 필요하지 않습니다.','이전에 저장한 전역 언어 선호와 충돌하면 사용자가 기억을 정리할 때까지 해당 선호를 보류합니다.'],
+    ['안녕', '노트가 필요하지 않아 첫 응답에서 인사합니다.','노트 조회와 임베딩을 건너뜁니다.','공통 선호를 참고할 수 있습니다. 인사말을 새 기억으로 저장하지 않습니다.'],
+    ['[[Uniseq/Chat]] 페이지 내용을 요약해 줘','사용자가 지목한 Page의 내용만 읽습니다.','이 예시에는 생략된 본문이 없어 추가 탐색을 닫습니다.','명시한 Page에 해당하는 기억을 참고할 수 있습니다.']
   ][n];
   set('question','“'+steps[0]+'”');set('anchor',steps[1]);set('evidence',steps[2]);set('selected',temp?'임시 채팅은 모든 공유 기억을 제외합니다.':steps[3]);
   trace(n,temp,embed,steps[0]);
