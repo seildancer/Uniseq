@@ -28,7 +28,7 @@ const markdownComponents = {
 };
 const invalidNoteName = /[\\/:*?"<>|]/;
 const temporaryNotice = "Temporary chats skip history, workspace memory and embeddings. OpenAI receives messages and selected notes.";
-const webNotice = "For this message, OpenAI may use chat and note context in queries sent to external search providers.";
+const webNotice = "For this message, OpenAI can send searches based on your conversation to external search providers. Web search ends before new note excerpts are shared.";
 
 function sessionDate(value) {
   const date = /^\d+$/.test(value) ? new Date(Number(value) * 1000) : new Date(value);
@@ -129,8 +129,8 @@ function EmbeddingSetting({ root, entering, disabled }) {
     <section className="ai-embedding-setting" aria-label="Semantic search">
       <h3>Semantic search <span>{enabled ? "On" : "Off"}</span></h3>
       <p id="ai-embedding-disclosure">
-        Find notes with similar meanings in this workspace on this device. During regular chats,
-        Uniseq sends questions and the contents of every page and stream except Diary to OpenAI
+        Find notes with similar meanings in this workspace on this device. During semantic searches in regular chats,
+        Uniseq sends questions and the contents of every Page and Stream except Diary to OpenAI
         in batches. Embedding charges apply. Vectors are cached locally and updated as notes change.
       </p>
       {enabled && <p role="status">If you change your API key, enable semantic search again for this workspace.</p>}
@@ -823,7 +823,7 @@ export default function AiChatPanel({
             {newThread && apiKey && (
               <div className="ai-chat-start">
                 <p>What would you like to ask about?</p>
-                <small>Searches pages and streams automatically, except Diary.</small>
+                <small>Searches Pages and Streams when needed. Diary is excluded.</small>
                 {!isPrivate && <button type="button" className="ai-text-button" onClick={() => openView("connection")}>Search settings</button>}
               </div>
             )}

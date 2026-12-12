@@ -62,7 +62,7 @@ pub(super) fn neighbours(
     if topics.is_empty() {
         return vec![];
     }
-    let follow = query.follow_up.is_some();
+    let follow = query.follow_up != super::FollowUp::Independent;
     let terms = focus_terms(topics, query);
     let mut supporting = query::terms(&prose(anchor));
 
@@ -74,7 +74,7 @@ pub(super) fn neighbours(
     let mut same_day = Vec::new();
     for (i, n) in notes.iter().enumerate() {
         let same = anchor.date.is_some() && anchor.date == n.date;
-        let background = follow && same && query.follow_up != Some(super::FollowUp::Related);
+        let background = follow && same && query.follow_up != super::FollowUp::Related;
         if (n.page == anchor.page && n.span == anchor.span) && (!follow || background) {
             continue;
         }
@@ -216,34 +216,25 @@ pub(super) fn neighbours(
 }
 
 pub(super) fn expand(notes: &[Note], seeds: &[usize], query: &NoteQuery) -> Vec<Hit> {
-    let mut selected = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut queues = Vec::new();
+    let mut groups = Vec::new();
     for (rank, &i) in seeds.iter().enumerate() {
-        selected.push((
-            i,
-            if rank == 0 {
-                "match"
-            } else {
-                "additional match"
-            },
-        ));
-        seen.insert(i);
         let anchor = &notes[i];
-        queues.push(neighbours(notes, anchor, &ranking::thread_topics(anchor), query).into_iter());
+        let mut hits = neighbours(notes, anchor, &ranking::thread_topics(anchor), query);
+        hits.insert(
+            0,
+            (
+                i,
+                if rank == 0 {
+                    "match"
+                } else {
+                    "additional match"
+                },
+            ),
+        );
+        groups.push(hits);
     }
-    // One unique neighbour per seed per round. Keep a single overflow
-    // witness so the caller can tell the model that coverage is partial.
-    while selected.len() <= query.limit() {
-        let previous = selected.len();
-        for queue in &mut queues {
-            if let Some(hit) = queue.find(|(i, _)| seen.insert(*i)) {
-                selected.push(hit);
-            }
-        }
-        if selected.len() == previous {
-            break;
-        }
-    }
-    selected
+    // One extra result records whether coverage was partial.
+    super::interleave(groups, |hit| hit.0)
+        .take(query.limit() + 1)
+        .collect()
 }

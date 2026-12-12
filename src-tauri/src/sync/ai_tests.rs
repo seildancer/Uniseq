@@ -170,7 +170,7 @@ fn ai_history_and_memory_round_trip_then_conflict_and_delete() {
         .search_reader();
     let follow = reader.retrieve_notes(uniseq_backend::NoteQuery {
         anchor: anchor.as_ref(),
-        follow_up: Some(uniseq_backend::FollowUp::After),
+        follow_up: uniseq_backend::FollowUp::After,
         ..Default::default()
     });
     assert_eq!(follow.notes.len(), 1);

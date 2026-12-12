@@ -125,7 +125,7 @@ export default function AiMemory({ root }) {
 
   return (
     <div className="ai-history ai-memory">
-      <p>Regular chats automatically remember preferences and decisions in this workspace. Relevant memories may be sent to OpenAI with your questions. Temporary chats skip memory.</p>
+      <p>A direct reply can save one line from your message as a preference or decision. Turns that search notes skip saving new memories. Relevant memories may go to OpenAI. Temporary chats skip memory.</p>
       {(changed || error) && (
         <div className="ai-memory-actions">
           {changed && <span>Memory changed.</span>}

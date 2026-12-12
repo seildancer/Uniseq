@@ -16,19 +16,9 @@ use std::time::SystemTime;
 use tauri::State;
 use uniseq_backend::{PageId, parse_blocks, rank_statements};
 
-pub(super) fn selection_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["quote", "kind"],
-        "properties": {
-            "quote": {"type": "string"},
-            "kind": {"type": "string", "enum": ["context", "language", "length", "tone", "format"]}
-        }
-    })
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Context,
@@ -48,7 +38,7 @@ pub(super) struct Memory {
     kind: Kind,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
     quote: String,
@@ -299,59 +289,94 @@ pub(super) fn links(text: &str) -> BTreeSet<PageId> {
     parse_scope(text).unwrap_or_default()
 }
 
-pub(super) fn recall(
-    root: &Path,
-    question: &str,
-    mut topics: BTreeSet<PageId>,
-) -> CommandResult<String> {
-    let memory = collect(root)?;
-    topics.extend(links(question));
-    let paths: Vec<_> = topics
-        .iter()
-        .filter_map(PageId::page_hierarchy_display)
-        .collect();
-    let mut styles = Vec::new();
-    let mut scoped = Vec::new();
-    let mut plain = Vec::new();
-    for row in &memory.entries {
-        if row.status != Status::Active {
-            continue;
-        }
-        let item = &row.memory;
+const MEMORY_CHARS: usize = 12_000;
+const PER_GROUP: usize = 4;
 
-        // A model may omit a project link from its quote. The original
-        // message determines scope until the owner explicitly edits it.
-        let Some(required) = &row.scope else { continue };
-        if !required.is_empty() {
-            // A sibling, a parent alone or one of several required projects
-            // cannot authorize the rest of this statement.
-            if required.iter().all(|id| {
-                paths.iter().any(|t| {
-                    t == id
-                        || t.strip_prefix(id)
-                            .is_some_and(|suffix| suffix.starts_with('/'))
-                })
-            }) {
-                scoped.push(row);
+/// Resolve common preferences once. Project statements stay local until
+/// the question itself or a verified excerpt establishes every linked Page.
+#[derive(Default)]
+pub(super) struct Recall {
+    pub initial: String,
+    scoped: Vec<Row>,
+    explicit: Vec<String>,
+    page_slots: usize,
+}
+
+impl Recall {
+    pub fn load(root: &Path, question: &str) -> CommandResult<Self> {
+        let memory = collect(root)?;
+        let mut result = Self {
+            initial: memory.manual.trim().chars().take(6000).collect(),
+            explicit: links(question)
+                .iter()
+                .filter_map(PageId::page_hierarchy_display)
+                .collect(),
+            ..Default::default()
+        };
+        let mut explicit = Vec::new();
+        let mut plain = Vec::new();
+        let mut styles = Vec::new();
+        for row in memory
+            .entries
+            .into_iter()
+            .filter(|r| r.status == Status::Active)
+        {
+            match row.scope.as_deref() {
+                None => continue,
+                Some([]) if row.memory.kind == Kind::Context => plain.push(row),
+                Some([]) => styles.push(row),
+                Some(_) if covers(&row, &result.explicit) => explicit.push(row),
+                Some(_) => result.scoped.push(row),
             }
-        } else if item.kind != Kind::Context {
-            styles.push(row)
-        } else {
-            plain.push(row)
         }
+        let texts: Vec<_> = plain.iter().map(|row| row.memory.text.as_str()).collect();
+        let ranked = rank_statements(question, &texts).unwrap_or_default();
+        result.page_slots = PER_GROUP.saturating_sub(explicit.len());
+        append(
+            &mut result.initial,
+            MEMORY_CHARS,
+            styles
+                .iter()
+                .take(PER_GROUP)
+                .chain(explicit.iter().take(PER_GROUP))
+                .chain(ranked.into_iter().take(PER_GROUP).map(|i| &plain[i])),
+        );
+        Ok(result)
     }
-    let texts: Vec<_> = plain.iter().map(|row| row.memory.text.as_str()).collect();
-    // Fail closed for contextual recall. Manual notes and explicit links
-    // still work if SQLite cannot create an ephemeral table.
-    let ranked = rank_statements(question, &texts).unwrap_or_default();
-    let mut out: String = memory.manual.trim().chars().take(6000).collect();
-    let mut remaining = 12000 - out.chars().count();
-    for row in styles
-        .into_iter()
-        .take(4)
-        .chain(scoped.into_iter().take(4))
-        .chain(ranked.into_iter().take(4).map(|i| plain[i]))
-    {
+
+    pub fn for_topics(&self, topics: &BTreeSet<PageId>) -> String {
+        let mut out = String::new();
+        if !topics.is_empty() && !self.scoped.is_empty() {
+            let mut paths = self.explicit.clone();
+            paths.extend(topics.iter().filter_map(PageId::page_hierarchy_display));
+            append(
+                &mut out,
+                MEMORY_CHARS.saturating_sub(self.initial.chars().count()),
+                self.scoped
+                    .iter()
+                    .filter(|r| covers(r, &paths))
+                    .take(self.page_slots),
+            );
+        }
+        out
+    }
+}
+
+fn covers(row: &Row, paths: &[String]) -> bool {
+    row.scope.as_ref().is_some_and(|required| {
+        required.iter().all(|id| {
+            paths.iter().any(|t| {
+                t == id
+                    || t.strip_prefix(id)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            })
+        })
+    })
+}
+
+fn append<'a>(out: &mut String, limit: usize, rows: impl Iterator<Item = &'a Row>) {
+    let mut remaining = limit.saturating_sub(out.chars().count());
+    for row in rows {
         let recorded = row
             .memory
             .recorded_at
@@ -382,7 +407,16 @@ pub(super) fn recall(
         remaining -= size;
         out.push_str(&line);
     }
-    Ok(out)
+}
+
+#[cfg(test)]
+pub(super) fn recall(
+    root: &Path,
+    question: &str,
+    topics: BTreeSet<PageId>,
+) -> CommandResult<String> {
+    let memory = Recall::load(root, question)?;
+    Ok(format!("{}{}", memory.initial, memory.for_topics(&topics)))
 }
 
 fn valid_text(text: &str) -> bool {
@@ -750,6 +784,24 @@ mod tests {
     }
 
     #[test]
+    fn explicit_and_verified_topics_share_one_page_budget() {
+        let root = unique_temp_dir("memory-page-budget");
+        let mut saved = session();
+        for i in 0..6 {
+            let name = if i < 3 { "A" } else { "B" };
+            remember(&mut saved, &format!("[[{name}]] choice {i}"), Kind::Context);
+        }
+        write_ai_chat_session(&root, &saved).unwrap();
+        let recall = Recall::load(&root, "Explain [[A]]").unwrap();
+        assert_eq!(recall.initial.matches("choice").count(), 3);
+        assert!(!recall.initial.contains("[[B]]"));
+        let extra = recall.for_topics(&links("[[A]] [[B]]"));
+        assert_eq!(extra.matches("choice").count(), 1);
+        assert!(extra.contains("[[B]]"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn scopes_and_bounded_recall_survive_large_histories() {
         assert_eq!(links("[[A]] and [[A]]").len(), 1);
         assert!(parse_scope("[[A]] [[unfinished").is_none());
@@ -773,7 +825,9 @@ mod tests {
             start.elapsed()
         );
         assert!(recalled.contains("uniquequartz") && !recalled.contains("commonplace"));
+        let start = std::time::Instant::now();
         let common = recall(&root, "commonplace", Default::default()).unwrap();
+        println!("256 sessions, warm recall: {:?}", start.elapsed());
         assert_eq!(common.matches("commonplace").count(), 4);
         assert!(common.contains("decision 255"));
         std::fs::remove_dir_all(root).unwrap();

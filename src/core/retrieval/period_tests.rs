@@ -1,4 +1,4 @@
-//! Calendar ranges here are the planner's output. The same two Novembers can
+//! Calendar ranges here are search tool arguments. The same two Novembers can
 //! describe when something happened or when the owner wrote about it.
 use super::explore::{self, Exploration, ExploreMode};
 use super::tests::file;
@@ -219,6 +219,33 @@ fn aggregate_counts_each_period_before_sampling_and_each_link_once_per_outline()
 }
 
 #[test]
+fn overlapping_periods_count_each_outline_per_range_but_send_it_once() {
+    let cache = WorkspaceCache::from_pages([
+        file("work/2026_11_01.md", "- first"),
+        file("work/2026_11_15.md", "- both [[Atlas]]"),
+        file("work/2026_11_30.md", "- last"),
+        file("work/2026_12_01.md", "- outside"),
+    ]);
+    let (first, last) = novembers()[1];
+    let shared = NaiveDate::from_ymd_opt(2026, 11, 15).unwrap();
+    let result = retrieve(
+        &cache,
+        NoteQuery {
+            mode: SearchMode::Aggregate,
+            periods: vec![(first, shared), (shared, last)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(result.aggregates.len(), 2);
+    for (_, counts) in &result.aggregates {
+        assert_eq!((counts.total, counts.untagged), (2, 1));
+        assert_eq!(counts.topics, [(PageId::new(["Atlas"]).unwrap(), 1)]);
+    }
+    assert_eq!(days(&result), ["2026_11_01", "2026_11_15", "2026_11_30"]);
+    assert!(!result.truncated);
+}
+
+#[test]
 fn a_tagless_follow_up_cannot_silently_count_the_entire_workspace() {
     let cache = WorkspaceCache::from_pages([
         file("work/2025_11_01.md", "- pivot\n- milestone [[Uniseq]]"),
@@ -236,7 +263,7 @@ fn a_tagless_follow_up_cannot_silently_count_the_entire_workspace() {
             &cache,
             NoteQuery {
                 mode: SearchMode::Aggregate,
-                follow_up: Some(FollowUp::After),
+                follow_up: FollowUp::After,
                 anchor: Some(&anchor),
                 ..Default::default()
             },

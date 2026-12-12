@@ -152,19 +152,21 @@ test("stream deltas are isolated by request and late events cannot corrupt a fin
 test("retrieval rounds replace only the current assistant preamble and never store additional event data", () => {
   const prior = appendAiChatMessage(createClosedAiChatState(), "assistant", "Previous answer");
   const start = beginAiChatResponse({ ...prior, isPrivate: true }, "Question", "now");
-  const initial = { request_id: "now", round: 0, mode: "initial", added: 1, total: 1 };
-  const first = applyAiChatRetrieval(start, { ...initial, text: "private query" });
-  assert.deepEqual(first.retrieval, { round: 0, mode: "initial", added: 1, total: 1 });
+  const initial = { request_id: "now", round: 1, mode: "initial", added: 1, total: 1 };
+  const preface = appendAiChatDelta(start, "now", "Checking.");
+  const first = applyAiChatRetrieval(preface, { ...initial, text: "private query" });
+  assert.equal(first.messages.at(-1).content, "");
+  assert.deepEqual(first.retrieval, { round: 1, mode: "initial", added: 1, total: 1 });
   assert.equal(retrievalStatus(first.retrieval), "Reviewing 1 excerpt");
   const preamble = appendAiChatDelta({ ...first, draft: "Next" }, "now", "Looking for links.");
-  const links = { ...initial, round: 1, mode: "links", added: 4, total: 5 };
+  const links = { ...initial, round: 2, mode: "links", added: 4, total: 5 };
   const next = applyAiChatRetrieval(preamble, links);
   assert.deepEqual(next.messages.map((m) => m.content), ["Previous answer", "Question", ""]);
   assert.equal(next.isPrivate, true);
   assert.equal(next.draft, "Next");
   assert.match(retrievalStatus(next.retrieval), /linked notes.*\+4.*5 excerpts/);
   const final = appendAiChatDelta(next, "now", "Answer");
-  for (const stale of [initial, links, { ...links, round: 2, request_id: "old" }]) {
+  for (const stale of [initial, links, { ...links, round: 3, request_id: "old" }]) {
     assert.equal(applyAiChatRetrieval(final, stale), final);
   }
   assert.equal(applyLoadedAiChatSession({}, final, false).retrieval, null);
@@ -188,45 +190,34 @@ test("stopped requests and invalid retrieval notices cannot erase assistant text
   assert.match(retrievalStatus(unavailable.retrieval), /Lookup unavailable/);
 });
 
-test("planning and indexing can report progress before the first retrieval round", () => {
+test("ordinary messages show no search until an actual tool call", () => {
   const start = beginAiChatResponse(createClosedAiChatState(), "Question", "now");
-  const status = { request_id: "now", round: 0, mode: "planning", added: 0, total: 0 };
-  const plan = applyAiChatRetrieval(start, { ...status, query: "private question" });
-  assert.deepEqual(plan.retrieval, { round: 0, mode: "planning", added: 0, total: 0 });
-  assert.match(retrievalStatus(plan.retrieval), /Planning/);
+  const status = { request_id: "now", round: 0, mode: "searching", added: 0, total: 0 };
+  assert.equal(retrievalStatus(start.retrieval), "Thinking…");
+  const search = applyAiChatRetrieval(start, { ...status, query: "private question" });
+  assert.deepEqual(search.retrieval, { round: 0, mode: "searching", added: 0, total: 0 });
+  assert.match(retrievalStatus(search.retrieval), /Searching/);
   const indexing = { ...status, mode: "indexing", added: 5, total: 10 };
-  const first = applyAiChatRetrieval(plan, indexing);
+  const first = applyAiChatRetrieval(search, indexing);
   const second = applyAiChatRetrieval(first, { ...indexing, added: 9 });
   assert.match(retrievalStatus(second.retrieval), /Indexing.*9\/10/);
-  const initial = applyAiChatRetrieval(second, { ...status, mode: "initial" });
+  const initial = applyAiChatRetrieval(second, { ...status, round: 1, mode: "initial" });
   assert.equal(initial.retrieval.mode, "initial");
   assert.equal(applyAiChatRetrieval(initial, indexing), initial);
   assert.equal(applyAiChatRetrieval(initial, status), initial);
-  assert.equal(applyAiChatRetrieval(plan, { ...indexing, round: 1 }), plan);
+  assert.equal(applyAiChatRetrieval(search, { ...indexing, round: 1 }), search);
 });
 
 test("fallback notices survive retrieval but stay scoped to the current turn", () => {
   const start = beginAiChatResponse(createClosedAiChatState(), "Question", "now");
   const event = { request_id: "now", round: 0, added: 0, total: 0 };
-  for (const [mode, notice] of [["plan_unavailable", /basic search/], ["embedding_unavailable", /Semantic search unavailable/]]) {
-    const failed = applyAiChatRetrieval(start, { ...event, mode });
-    assert.match(failed.searchNotice, notice);
-    const first = applyAiChatRetrieval(failed, { ...event, mode: "initial" });
-    assert.equal(first.searchNotice, failed.searchNotice);
-    assert.equal(applyAiChatRetrieval(first, { ...event, mode }), first);
-    assert.equal(beginAiChatResponse(first, "Another question", "next").searchNotice, "");
-    assert.equal(applyLoadedAiChatSession({}, first, false).searchNotice, "");
-  }
-  const unplanned = applyAiChatRetrieval(start, { ...event, mode: "plan_unavailable" });
-  assert.match(unplanned.searchNotice, /won’t update memory/);
-  const temporary = applyAiChatRetrieval({ ...start, isPrivate: true }, { ...event, mode: "plan_unavailable" });
-  assert.doesNotMatch(temporary.searchNotice, /memory/);
-  const lexical = applyAiChatRetrieval(start, { ...event, mode: "embedding_unavailable" });
-  assert.doesNotMatch(lexical.searchNotice, /memory/);
-  const indexing = applyAiChatRetrieval(unplanned, { ...event, mode: "indexing" });
-  const both = applyAiChatRetrieval(indexing, { ...event, mode: "embedding_unavailable" });
-  assert.match(both.searchNotice, /planning and semantic search unavailable/);
-  assert.match(both.searchNotice, /won’t update memory/);
+  const failed = applyAiChatRetrieval(start, { ...event, mode: "embedding_unavailable" });
+  assert.match(failed.searchNotice, /Semantic search unavailable/);
+  const first = applyAiChatRetrieval(failed, { ...event, round: 1, mode: "initial" });
+  assert.equal(first.searchNotice, failed.searchNotice);
+  assert.equal(applyAiChatRetrieval(first, { ...event, mode: "embedding_unavailable" }), first);
+  assert.equal(beginAiChatResponse(first, "Another question", "next").searchNotice, "");
+  assert.equal(applyLoadedAiChatSession({}, first, false).searchNotice, "");
 });
 
 test("filtering sources preserves original numbers and objects across pages, dates and search reasons", () => {

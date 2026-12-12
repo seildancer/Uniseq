@@ -13,7 +13,7 @@ CASES = [
     ("uniseq-app", "local_cache_edit_cost",
      ("SQLite reopen + load ", "warm replace one ")),
     ("uniseq-app", "scopes_and_bounded_recall_survive_large_histories",
-     ("disk read and FTS: ",)),
+     ("disk read and FTS: ", "warm recall: ")),
 ]
 
 

@@ -5,14 +5,18 @@ use std::collections::BTreeSet;
 
 pub type Period = (NaiveDate, NaiveDate);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum FollowUp {
+    #[default]
+    Independent,
     Before,
     After,
     Related,
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum SearchMode {
     #[default]
     Lookup,
@@ -21,8 +25,6 @@ pub enum SearchMode {
     Aggregate,
     Page,
     Backlinks,
-    Clarify,
-    Conversation,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -35,7 +37,7 @@ pub struct NoteQuery<'a> {
     pub strict: bool,
     /// A named Page, never inferred from the current editor.
     pub page: Option<PageId>,
-    pub follow_up: Option<FollowUp>,
+    pub follow_up: FollowUp,
     pub anchor: Option<&'a NoteLocator>,
     pub semantic: Option<SemanticQuery<'a>>,
 }

@@ -264,18 +264,18 @@
         "rollout",
         "design"
       ],
-      "mode": "clarify",
+      "mode": "page",
       "keywords": "",
       "alternatives": "",
       "empty": true
     },
     {
       "name": "private",
-      "query": "이 노트 요약해줘",
+      "query": "Find PRIVATE_CANARY",
       "required": [],
       "empty": true,
-      "mode": "clarify",
-      "keywords": "",
+      "mode": "lookup",
+      "keywords": "PRIVATE_CANARY",
       "alternatives": ""
     }
   ]

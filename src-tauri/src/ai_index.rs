@@ -2,7 +2,7 @@
 //! vectors persist in the local workspace cache. The current question is the
 //! first input and its vector never becomes a cache entry.
 use super::{
-    AppState, CommandResult, ErrorDto, ai, ai_chat_dir_path, ai_settings, sync,
+    AppState, CommandResult, ErrorDto, ai_chat_dir_path, ai_settings, sync,
     workspace_path_to_string,
 };
 use ring::digest::{SHA256, digest};
@@ -81,7 +81,7 @@ fn remove(path: &Path) -> CommandResult<()> {
     }
 }
 
-fn set_enabled(root: &Path, value: bool, api_key: &str) -> CommandResult<bool> {
+pub(super) fn set_enabled(root: &Path, value: bool, api_key: &str) -> CommandResult<bool> {
     let _guard = CACHE_LOCK.lock().unwrap();
     let dir = cache_dir(root);
     let marker = dir.join(CONSENT);
@@ -218,7 +218,7 @@ struct Window {
 }
 
 impl Window {
-    fn attach(self, vectors: &mut NoteVectors, values: Vec<f32>) {
+    fn attach(self, vectors: &mut NoteVectors, values: impl Into<Arc<[f32]>>) {
         let vector: Arc<[f32]> = values.into();
         for (id, start) in self.slots {
             vectors.entry(id).or_default().push((start, vector.clone()));
@@ -268,21 +268,14 @@ fn prepare(root: &Path, blocks: HashMap<FileFingerprint, String>) -> rusqlite::R
                 malformed_keys = true;
                 continue;
             };
+            // The cache is device-local. SQLite blobs need not be aligned for f32.
             if windows.contains_key(&key)
                 && let Ok(bytes) = row.get_ref(1)?.as_blob()
-                && bytes.len() == DIM * 4
+                && let Ok(values) = bytemuck::try_pod_read_unaligned::<[f32; DIM]>(bytes)
+                && valid(&values)
             {
-                let values: Vec<_> = bytes
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .copied()
-                    .map(f32::from_le_bytes)
-                    .collect();
-                if valid(&values) {
-                    windows.remove(&key).unwrap().attach(&mut vectors, values);
-                    continue;
-                }
+                windows.remove(&key).unwrap().attach(&mut vectors, values);
+                continue;
             }
             stale.push(key);
         }
@@ -329,8 +322,7 @@ fn save(root: &Path, mut batch: Batch, values: Vec<Vec<f32>>) -> rusqlite::Resul
         {
             let mut insert = tx.prepare("INSERT OR REPLACE INTO embeddings VALUES (?1, ?2)")?;
             for ((key, window), vector) in batch.missing.into_iter().zip(rows) {
-                let bytes: Vec<u8> = vector.iter().flat_map(|x| x.to_le_bytes()).collect();
-                insert.execute(params![key, bytes])?;
+                insert.execute(params![key, bytemuck::cast_slice::<f32, u8>(&vector)])?;
                 window.attach(&mut batch.vectors, vector);
             }
         }
@@ -395,27 +387,7 @@ async fn encode(base: &str, api_key: &str, input: &[&str]) -> Option<Vec<Vec<f32
 
 /// Regular chats only. Any unavailable dependency falls back to live FTS and
 /// links. Do not retry billable requests or expose server error bodies.
-pub(super) async fn embed(
-    reader: WorkspaceSearch,
-    root: PathBuf,
-    api_key: &str,
-    question: &str,
-    cancelled: watch::Receiver<bool>,
-    progress: impl Fn(usize, usize),
-) -> Option<Embeddings> {
-    request(
-        ai::OPENAI_API_BASE,
-        reader,
-        root,
-        api_key,
-        question,
-        cancelled,
-        progress,
-    )
-    .await
-}
-
-async fn request(
+pub(super) async fn request(
     base: &str,
     reader: WorkspaceSearch,
     root: PathBuf,

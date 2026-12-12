@@ -17,7 +17,7 @@ struct Case {
     previous: Option<String>,
     keywords: String,
     alternatives: String,
-    mode: String,
+    mode: SearchMode,
     period: Option<(String, String)>,
     anchor: Option<String>,
     required: Vec<String>,
@@ -65,20 +65,13 @@ fn bilingual_workspace() {
     let mut elapsed = std::time::Duration::ZERO;
     let id = |hit: &NoteEvidence| &ids[&(hit.locator.page_id.clone(), hit.locator.offset)];
     for case in fixture.cases {
-        // The fixture supplies expected plans, not an imitation of language understanding.
+        // The fixture supplies expected search arguments, not an imitation of language understanding.
         let previous = case
             .previous
             .as_deref()
             .map(|q| retrieve(&cache, NoteQuery::keywords(q)));
         let mut request = NoteQuery::keywords(&case.keywords);
-        request.mode = match case.mode.as_str() {
-            "aggregate" => SearchMode::Aggregate,
-            "timeline" => SearchMode::Timeline,
-            "clarify" => SearchMode::Clarify,
-            "explore" => SearchMode::Explore,
-            "lookup" => SearchMode::Lookup,
-            _ => panic!("unknown mode"),
-        };
+        request.mode = case.mode;
         request.alternatives = query::terms(&case.alternatives);
         if let Some((from, to)) = case.period {
             request.periods.push(range(&from, &to));
@@ -87,7 +80,7 @@ fn bilingual_workspace() {
             let hit = &previous.as_ref().unwrap().notes[0];
             assert_eq!(id(hit), anchor);
             request.anchor = Some(&hit.locator);
-            request.follow_up = Some(FollowUp::After);
+            request.follow_up = FollowUp::After;
             request.strict = true;
         }
         assert!(!case.query.is_empty());
@@ -96,6 +89,15 @@ fn bilingual_workspace() {
         elapsed += start.elapsed();
         let hits = result.notes;
         let actual: Vec<_> = hits.iter().map(id).collect();
+        for target in &case.seed_targets {
+            let reason = hits
+                .iter()
+                .find(|hit| id(hit) == target)
+                .map(|hit| hit.reason);
+            if !matches!(reason, Some("match" | "additional match")) {
+                println!("{}: recovered {target} via {reason:?}", case.name);
+            }
+        }
         assert_eq!(actual.len(), actual.iter().collect::<BTreeSet<_>>().len());
         assert!(
             hits.iter()
@@ -208,7 +210,7 @@ fn period_queries_restrict_topic_counts_and_untagged_followups() {
         &cache,
         NoteQuery {
             anchor: Some(&first),
-            follow_up: Some(FollowUp::After),
+            follow_up: FollowUp::After,
             periods: vec![last_week],
             strict: true,
             ..NoteQuery::keywords("검색 search")
@@ -414,7 +416,7 @@ fn followup_separates_same_day_context_and_cross_topic_evidence_from_counts() {
             &cache,
             NoteQuery {
                 anchor: Some(&anchor),
-                follow_up: Some(FollowUp::After),
+                follow_up: FollowUp::After,
                 periods,
                 strict,
                 mode,
@@ -506,7 +508,7 @@ fn scope_confirmations_require_prose_not_tags_or_a_single_incidental_word() {
         &cache,
         NoteQuery {
             anchor: Some(&anchor),
-            follow_up: Some(FollowUp::After),
+            follow_up: FollowUp::After,
             ..Default::default()
         },
     );

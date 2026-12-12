@@ -182,10 +182,9 @@ const retrievalModes = new Map([
 ]);
 
 const preparationModes = new Map([
-  ["planning", "Planning the search…"],
+  ["searching", "Searching notes…"],
   ["indexing", "Indexing notes…"],
   ["embedding_unavailable", "Semantic search unavailable. Using keywords and links."],
-  ["plan_unavailable", "Search planning unavailable. Using basic search."],
 ]);
 
 // Progress is transient. Keep only counts and a known operation, never the
@@ -195,31 +194,25 @@ export function applyAiChatRetrieval(state, event) {
   const { mode, round, added, total } = event;
   if (![round, added, total].every((n) => Number.isSafeInteger(n) && n >= 0) || added > total) return state;
   const pastPreparation = retrievalModes.has(state.retrieval?.mode);
-  // Planning and indexing can both report progress before retrieval round zero.
   if (preparationModes.has(mode)) {
     if (pastPreparation || round !== 0) return state;
-    if (mode === "embedding_unavailable" || mode === "plan_unavailable") {
-      const memoryNotice = state.isPrivate ? "" : " This message won’t update memory.";
-      const warning = preparationModes.get(mode) + (mode === "plan_unavailable" ? memoryNotice : "");
-      const searchNotice = state.searchNotice && state.searchNotice !== warning
-        ? "Search planning and semantic search unavailable. Using basic search." + memoryNotice
-        : warning;
-      return { ...state, retrieval: null, searchNotice };
+    if (mode === "embedding_unavailable") {
+      return { ...state, retrieval: null, searchNotice: preparationModes.get(mode) };
     }
     return { ...state, retrieval: { mode, round, added, total } };
   }
-  if (!retrievalModes.has(mode) || (pastPreparation && round <= state.retrieval.round)) return state;
+  if (!retrievalModes.has(mode) || round <= (state.retrieval?.round ?? 0)) return state;
   // A tool call can follow a streamed preamble. Replace only this pending
   // answer, never an earlier message or the user's draft.
   const last = state.messages.at(-1);
-  const messages = round > 0 && last?.role === "assistant" && last.content
+  const messages = last?.role === "assistant" && last.content
     ? [...state.messages.slice(0, -1), { ...last, content: "" }]
     : state.messages;
   return { ...state, messages, retrieval: { mode, round, added, total } };
 }
 
 export function retrievalStatus(progress) {
-  if (!progress) return "Searching notes…";
+  if (!progress) return "Thinking…";
   const { mode, added, total } = progress;
   if (mode === "indexing" && total) return `Indexing notes · ${added}/${total}`;
   if (preparationModes.has(mode)) return preparationModes.get(mode);

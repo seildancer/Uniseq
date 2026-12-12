@@ -412,7 +412,7 @@ async fn openai_semantic_search() {
         )
         .collect();
     assert!(input.iter().all(|s| !s.contains("PRIVATE_CANARY")));
-    let mut rows = encode(ai::OPENAI_API_BASE, &key, &input)
+    let mut rows = encode(crate::ai::OPENAI_API_BASE, &key, &input)
         .await
         .expect("OpenAI did not return valid embeddings")
         .into_iter();
@@ -425,7 +425,7 @@ async fn openai_semantic_search() {
         let mut unrelated = 0;
         for (question, target) in questions {
             let vector = rows.next().unwrap();
-            // Isolate the vector contribution from lexical and planner quality.
+            // Isolate the vector contribution from lexical matching and tool selection.
             let hits = reader
                 .retrieve_notes(NoteQuery {
                     semantic: Some(SemanticQuery {

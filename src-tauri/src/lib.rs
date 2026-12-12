@@ -291,19 +291,20 @@ struct WorkspacePageOrder {
     sibling_order_by_parent: BTreeMap<String, Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-struct AiChatSessionOpenDto {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiChatInput {
+    request_id: String,
     session_id: String,
-    title: String,
-    preview_summary: String,
-    truncated: bool,
-    messages: Vec<AiChatMessageDto>,
-    is_private: bool,
+    view: ai_context::ViewContext,
+    latest_user_message: String,
+    api_key: String,
+    model: String,
+    private_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct AiChatResponseDto {
-    assistant_text: String,
     session: AiChatSessionDto,
     stopped: bool,
 }
@@ -377,6 +378,29 @@ struct AiChatSessionSummaryDto {
 enum ActiveAiChatSession {
     Persisted { session_id: String },
     Private { session: PersistedAiChatSession },
+}
+
+impl PersistedAiChatSession {
+    fn empty(private: bool) -> Self {
+        let now = unix_timestamp_string();
+        Self {
+            memories: Vec::new(),
+            // A regular chat gets an ID with its first message.
+            session_id: if private {
+                next_private_ai_chat_session_id()
+            } else {
+                String::new()
+            },
+            title: if private { "Private chat" } else { "New chat" }.to_owned(),
+            created_at: now.clone(),
+            updated_at: now,
+            preview_summary: String::new(),
+            truncated: false,
+            messages: Vec::new(),
+            user_turn_count: 0,
+            status: AiChatSessionStatus::Active,
+        }
+    }
 }
 
 impl AiChatSessionDto {
@@ -517,46 +541,13 @@ impl WorkspaceController {
             .map(|_| ())
     }
 
-    fn open_ai_chat_session(
-        &mut self,
-        private_mode: bool,
-    ) -> CommandResult<AiChatSessionOpenDto> {
+    fn open_ai_chat_session(&mut self, private_mode: bool) -> CommandResult<AiChatSessionDto> {
         self.session()?;
-        if private_mode {
-            let now = unix_timestamp_string();
-            let session = PersistedAiChatSession {
-                memories: Vec::new(),
-                session_id: next_private_ai_chat_session_id(),
-                title: "Private chat".to_owned(),
-                created_at: now.clone(),
-                updated_at: now,
-                preview_summary: String::new(),
-                truncated: false,
-                messages: Vec::new(),
-                user_turn_count: 0,
-                status: AiChatSessionStatus::Active,
-            };
-            self.active_ai_chat_session = Some(ActiveAiChatSession::Private {
-                session: session.clone(),
-            });
-            return Ok(AiChatSessionOpenDto {
-                session_id: session.session_id,
-                title: session.title,
-                preview_summary: session.preview_summary,
-                truncated: session.truncated,
-                messages: session.messages,
-                is_private: true,
-            });
-        }
-        self.active_ai_chat_session = None;
-        Ok(AiChatSessionOpenDto {
-            session_id: String::new(),
-            title: "New chat".to_owned(),
-            preview_summary: String::new(),
-            truncated: false,
-            messages: Vec::new(),
-            is_private: false,
-        })
+        let session = PersistedAiChatSession::empty(private_mode);
+        self.active_ai_chat_session = private_mode.then(|| ActiveAiChatSession::Private {
+            session: session.clone(),
+        });
+        Ok(AiChatSessionDto::from_session(session, private_mode))
     }
 
     fn activate_ai_chat_session(&mut self, session_id: String) -> CommandResult<AiChatSessionDto> {
@@ -2341,7 +2332,7 @@ async fn open_ai_chat_session(
     app: AppHandle,
     root: String,
     private_mode: bool,
-) -> CommandResult<AiChatSessionOpenDto> {
+) -> CommandResult<AiChatSessionDto> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let mut controller = state.controller.lock().unwrap();
@@ -2395,14 +2386,9 @@ fn delete_ai_chat_session(
 async fn ai_chat(
     app: AppHandle,
     state: State<'_, AppState>,
-    request_id: String,
-    session_id: String,
-    view: Option<ai_context::ViewContext>,
-    latest_user_message: String,
-    api_key: String,
-    model: String,
-    private_mode: bool,
+    request: AiChatInput,
 ) -> CommandResult<AiChatResponseDto> {
+    let request_id = request.request_id.clone();
     let (sender, cancelled) = tokio::sync::watch::channel(false);
     {
         let mut requests = state.ai_requests.lock().unwrap();
@@ -2420,19 +2406,7 @@ async fn ai_chat(
             delta: String::new(),
         },
     );
-    let result = run_ai_chat(
-        app,
-        &state,
-        &request_id,
-        cancelled,
-        view.unwrap_or_default(),
-        session_id,
-        latest_user_message,
-        api_key,
-        model,
-        private_mode,
-    )
-    .await;
+    let result = run_ai_chat(app, &state, request, cancelled).await;
     state.ai_requests.lock().unwrap().remove(&request_id);
     result
 }
@@ -2471,15 +2445,18 @@ fn stop_ai_chat(state: State<'_, AppState>, request_id: String) {
 async fn run_ai_chat(
     app: AppHandle,
     state: &AppState,
-    request_id: &str,
+    request: AiChatInput,
     cancelled: tokio::sync::watch::Receiver<bool>,
-    view: ai_context::ViewContext,
-    session_id: String,
-    latest_user_message: String,
-    api_key: String,
-    model: String,
-    private_mode: bool,
 ) -> CommandResult<AiChatResponseDto> {
+    let AiChatInput {
+        request_id,
+        session_id,
+        view,
+        latest_user_message,
+        api_key,
+        model,
+        private_mode,
+    } = request;
     let latest_user_message = latest_user_message.trim().to_owned();
     if latest_user_message.is_empty() {
         return Err(ErrorDto::invalid_ai_chat_message(
@@ -2491,97 +2468,56 @@ async fn run_ai_chat(
         return Err(ErrorDto::ai_chat_config("OpenAI API key is required"));
     }
 
-    #[derive(Clone)]
-    enum SessionExecution {
-        PersistedById(String),
-        Inline(PersistedAiChatSession),
-    }
-
     let session_id = session_id.trim().to_owned();
     let new_session = session_id.is_empty();
-    let (workspace_root, session_execution, session_is_private) = {
-        let mut controller = state.controller.lock().unwrap();
-        let workspace_root = controller.session()?.workspace_root();
+    let (workspace_root, private) = {
+        let controller = state.controller.lock().unwrap();
+        let root = controller.session()?.workspace_root();
         if view
             .root
             .as_ref()
-            .is_some_and(|root| *root != workspace_path_to_string(&workspace_root))
+            .is_some_and(|expected| *expected != workspace_path_to_string(&root))
         {
             return Err(ErrorDto::no_workspace_open());
         }
-        if session_id.is_empty() {
-            let now = unix_timestamp_string();
-            let session = PersistedAiChatSession {
-                memories: Vec::new(),
-                session_id: if private_mode {
-                    next_private_ai_chat_session_id()
-                } else {
-                    next_ai_chat_session_id()
-                },
-                title: if private_mode {
-                    "Private chat".to_owned()
-                } else {
-                    "New chat".to_owned()
-                },
-                created_at: now.clone(),
-                updated_at: now,
-                preview_summary: String::new(),
-                truncated: false,
-                messages: Vec::new(),
-                user_turn_count: 0,
-                status: AiChatSessionStatus::Active,
-            };
-            controller.active_ai_chat_session = Some(if private_mode {
-                ActiveAiChatSession::Private {
-                    session: session.clone(),
+        let private = if private_mode && !new_session {
+            match &controller.active_ai_chat_session {
+                Some(ActiveAiChatSession::Private { session })
+                    if session.session_id == session_id =>
+                {
+                    Some(session.clone())
                 }
-            } else {
-                ActiveAiChatSession::Persisted {
-                    session_id: session.session_id.clone(),
-                }
-            });
-            (
-                workspace_root,
-                SessionExecution::Inline(session),
-                private_mode,
-            )
-        } else {
-            let session_execution = if private_mode {
-                match controller.active_ai_chat_session.as_ref() {
-                    Some(ActiveAiChatSession::Private { session })
-                        if session.session_id == session_id =>
-                    {
-                        SessionExecution::Inline(session.clone())
-                    }
-                    _ => return Err(ErrorDto::ai_chat_session_missing()),
-                }
-            } else {
-                SessionExecution::PersistedById(session_id.clone())
-            };
-            controller.active_ai_chat_session = Some(if private_mode {
-                match session_execution.clone() {
-                    SessionExecution::Inline(session) => ActiveAiChatSession::Private { session },
-                    SessionExecution::PersistedById(_) => unreachable!(),
-                }
-            } else {
-                ActiveAiChatSession::Persisted {
-                    session_id: session_id.clone(),
-                }
-            });
-            (workspace_root, session_execution, private_mode)
-        }
-    };
-
-    let mut session = {
-        let _history = state.ai_history_lock.lock().unwrap();
-        match session_execution {
-            SessionExecution::Inline(session) => session,
-            SessionExecution::PersistedById(session_id) => {
-                read_ai_chat_session(&workspace_root, &session_id)?
+                _ => return Err(ErrorDto::ai_chat_session_missing()),
             }
-        }
+        } else {
+            None
+        };
+        (root, private)
     };
-    let prior_messages = recent_ai_chat_messages(&session.messages);
+    let (mut session, memory) = if private_mode {
+        (
+            private.unwrap_or_else(|| PersistedAiChatSession::empty(true)),
+            None,
+        )
+    } else {
+        let history = state.ai_history_lock.clone();
+        let root = workspace_root.clone();
+        let question = latest_user_message.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _history = history.lock().unwrap();
+            let session = if new_session {
+                PersistedAiChatSession {
+                    session_id: next_ai_chat_session_id(),
+                    ..PersistedAiChatSession::empty(false)
+                }
+            } else {
+                read_ai_chat_session(&root, &session_id)?
+            };
+            Ok::<_, ErrorDto>((session, Some(ai_memory::Recall::load(&root, &question)?)))
+        })
+        .await
+        .map_err(|_| ErrorDto::ai_chat_request("Cannot load chat history or memory"))??
+    };
     let progress = |round, mode: &str, added, total| {
         let active = state
             .controller
@@ -2593,7 +2529,7 @@ async fn run_ai_chat(
             let _ = app.emit(
                 "ai-chat-retrieval",
                 ai_tools::Progress {
-                    request_id,
+                    request_id: &request_id,
                     round,
                     mode,
                     added,
@@ -2603,104 +2539,22 @@ async fn run_ai_chat(
         }
         active
     };
-    if !progress(0, "planning", 0, 0) {
-        return Err(ErrorDto::no_workspace_open());
-    }
-    let mut stop = cancelled.clone();
-    let plan = tokio::select! {
-        biased;
-        _ = stop.wait_for(|stopped| *stopped) => None,
-        plan = ai::plan::create(
-            &api_key, &model, view.today(), &prior_messages, &session.messages,
-            &latest_user_message, !session_is_private,
-        ) => plan,
-    };
-    let fallback = plan.is_none();
-    let plan = plan.unwrap_or_else(|| {
-        if !*cancelled.borrow() {
-            progress(0, "plan_unavailable", 0, 0);
-        }
-        ai::plan::Plan {
-            query: uniseq_backend::NoteQuery::keywords(&latest_user_message),
-            anchor: None,
-            memory: None,
-        }
-    });
-    let selection = plan.memory;
-    use uniseq_backend::SearchMode;
-    let use_vectors = !session_is_private
-        && !*cancelled.borrow()
-        && matches!(
-            plan.query.mode,
-            SearchMode::Lookup | SearchMode::Explore | SearchMode::Timeline
-        )
-        && ai_index::enabled(&workspace_root, &api_key);
-    let (reader, embed_reader) = {
+    let reader = {
         let controller = state.controller.lock().unwrap();
         let workspace = controller.session()?;
         if workspace.workspace_root() != workspace_root {
             return Err(ErrorDto::ai_chat_session_missing());
         }
-        (
-            workspace.search_reader(),
-            use_vectors.then(|| workspace.search_reader()),
-        )
+        workspace.search_reader()
     };
-    let embedding = if let Some(reader) = embed_reader {
-        let embedding = ai_index::embed(
-            reader,
-            workspace_root.clone(),
-            &api_key,
-            &latest_user_message,
-            cancelled.clone(),
-            |done, total| {
-                progress(0, "indexing", done, total);
-            },
-        )
-        .await;
-        if embedding.is_none() && !*cancelled.borrow() {
-            progress(0, "embedding_unavailable", 0, 0);
-        }
-        embedding
-    } else {
-        None
-    };
-    let skip_memory =
-        session_is_private || *cancelled.borrow() || matches!(plan.query.mode, SearchMode::Clarify);
-    let (reader, mut prepared) = tauri::async_runtime::spawn_blocking(move || {
-        let mut query = plan.query;
-        query.anchor = plan.anchor.as_ref();
-        query.semantic = embedding.as_ref().map(|e| e.semantic());
-        let mut result = reader.retrieve_notes(query);
-        result.truncated |= embedding.is_some_and(|e| e.remaining > 0);
-        let mut prepared = ai_context::prepare(result, AI_EXCERPT_CHARS);
-        if fallback {
-            prepared.excerpts.push_str("\nOnly keyword retrieval was available. No verified date restrictions or counts. Do not claim complete coverage.\n");
-        }
-        (reader, prepared)
-    })
-    .await
-    .map_err(|_| ErrorDto::ai_chat_request("Note search failed"))?;
-    let memory = if skip_memory {
-        String::new()
-    } else {
-        let history = state.ai_history_lock.clone();
-        let root = workspace_root.clone();
-        let question = latest_user_message.clone();
-        let topics = std::mem::take(&mut prepared.topics);
-        tauri::async_runtime::spawn_blocking(move || {
-            let _history = history.lock().unwrap();
-            ai_memory::recall(&root, &question, topics)
-        })
-        .await
-        .map_err(|_| ErrorDto::ai_chat_request("Cannot load workspace memory"))??
-    };
-    let mut turn = ai_tools::Turn::new(reader, prepared);
+    let mut turn = ai_tools::Turn::new(reader);
     let completion = ai::chat_completion_stream(
         ai::ChatRequest {
-            history: &prior_messages,
+            messages: &session.messages,
             question: &latest_user_message,
-            memory: &memory,
+            root: &workspace_root,
+            today: view.today(),
+            memory,
             web_search: view.web_search,
             api_key: &api_key,
             model: &model,
@@ -2723,18 +2577,18 @@ async fn run_ai_chat(
         ai::ChatError::Config(message) => ErrorDto::ai_chat_config(message),
         ai::ChatError::Request(message) => ErrorDto::ai_chat_request(message),
     })?;
+    let selection = turn.selection;
     session.preview_summary = turn.prepared.preview_summary;
     session.truncated = turn.prepared.truncated;
     let mut sources = turn.prepared.sources;
-    let assistant_text = completion.text;
+    let saved_text = completion.text;
     let stopped = completion.stopped;
     let history_lock = state.ai_history_lock.clone();
     let persist_root = workspace_root.clone();
-    let saved_text = assistant_text.clone();
     let session = tauri::async_runtime::spawn_blocking(move || {
         let _history = history_lock.lock().unwrap();
 
-        if !session_is_private {
+        if !private_mode {
             check_ai_session_before_append(&persist_root, &mut session, new_session)?;
         }
         if session.messages.is_empty() {
@@ -2759,7 +2613,7 @@ async fn run_ai_chat(
         session.user_turn_count = session.user_turn_count.saturating_add(1);
         session.status = AiChatSessionStatus::Active;
         session.updated_at = unix_timestamp_string();
-        if !session_is_private {
+        if !private_mode {
             if !stopped && let Some(selection) = selection {
                 ai_memory::capture(&mut session, user_index, selection);
             }
@@ -2775,7 +2629,7 @@ async fn run_ai_chat(
     let same_workspace = controller
         .session()
         .is_ok_and(|session| session.workspace_root() == workspace_root);
-    if same_workspace && session_is_private {
+    if same_workspace && private_mode {
         controller.active_ai_chat_session = Some(ActiveAiChatSession::Private {
             session: session.clone(),
         });
@@ -2787,15 +2641,14 @@ async fn run_ai_chat(
     }
     drop(controller);
 
-    if same_workspace && !session_is_private {
+    if same_workspace && !private_mode {
         let _ = app.emit(
             "ai-memory-changed",
             workspace_path_to_string(&workspace_root),
         );
     }
     Ok(AiChatResponseDto {
-        assistant_text,
-        session: AiChatSessionDto::from_session(session, session_is_private),
+        session: AiChatSessionDto::from_session(session, private_mode),
         stopped,
     })
 }
@@ -3972,7 +3825,10 @@ fn unique_temp_dir(prefix: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    std::env::temp_dir().join(format!("{prefix}-{unique}"))
+    // Concurrent tests can observe the same Windows clock tick.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{prefix}-{unique}-{id}"))
 }
 
 #[cfg(test)]

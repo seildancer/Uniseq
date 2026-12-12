@@ -1624,13 +1624,15 @@ export default function App() {
       });
       if (requestSeq !== aiChatOpenSeqRef.current) return;
       const response = await invoke("ai_chat", {
-        requestId,
-        sessionId: aiChat.sessionId,
-        view,
-        latestUserMessage,
-        apiKey,
-        model: aiChatModel,
-        privateMode: aiChat.isPrivate,
+        request: {
+          requestId,
+          sessionId: aiChat.sessionId,
+          view,
+          latestUserMessage,
+          apiKey,
+          model: aiChatModel,
+          privateMode: aiChat.isPrivate,
+        },
       });
       flushDeltas();
       setAiChat((current) => {

@@ -64,6 +64,7 @@ pub struct WorkspaceSession {
     watcher: Option<WatcherHandle>,
 }
 
+#[derive(Clone)]
 pub struct WorkspaceSearch {
     state: Arc<RwLock<WorkspaceSessionState>>,
 }
@@ -84,13 +85,25 @@ impl WorkspaceSearch {
         super::retrieval::explore::run(&state.cache, &state.lexical, request)
     }
 
+    /// A verified Page or tagged outline already has a deterministic follow-up
+    /// path. Only an unlinked Stream entry needs similarity to find its thread.
+    pub fn is_unlinked_entry(&self, locator: &super::NoteLocator) -> bool {
+        let state = self.state.read().unwrap();
+        super::retrieval::resolve(&state.cache, locator).is_some_and(|(page, block)| {
+            page.page_id.is_stream_backed()
+                && !block
+                    .outgoing_refs_recursive()
+                    .any(|r| r.target_page_id.is_page_backed())
+        })
+    }
+
     pub fn resolve_note(&self, locator: &super::NoteLocator) -> Option<BlockHandle> {
         let state = self.state.read().unwrap();
-        let (page, block_span) = super::retrieval::resolve(&state.cache, locator)?;
+        let (page, block) = super::retrieval::resolve(&state.cache, locator)?;
         Some(BlockHandle {
             source_page_id: page.page_id.clone(),
             source_page_revision: page.fingerprint,
-            block_span,
+            block_span: block.block_span,
         })
     }
 

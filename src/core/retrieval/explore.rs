@@ -5,7 +5,8 @@ use super::{
     ranking, resolve,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum ExploreMode {
     Search,
     Links,
@@ -42,10 +43,10 @@ pub(crate) fn run(cache: &WorkspaceCache, index: &Lexical, request: Exploration<
             .source
             .and_then(|i| request.sent.get(i))
             .and_then(|locator| resolve(cache, locator))
-            .and_then(|(p, span)| {
+            .and_then(|(p, block)| {
                 notes
                     .iter()
-                    .find(|n| *n.page == p.page_id && n.span == span)
+                    .find(|n| *n.page == p.page_id && n.span == block.block_span)
             })
         else {
             result.needs_target = true;

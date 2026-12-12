@@ -1,7 +1,7 @@
 use super::{FileFingerprint, Page, PageId, PageLocation, SourceSpan, WorkspaceCache};
 use chrono::NaiveDate;
 pub use query::{FollowUp, NoteQuery, Period, SearchMode};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[cfg(test)]
 mod evaluation;
@@ -47,7 +47,6 @@ pub struct NoteSearch {
     pub count_terms: Vec<String>,
     pub aggregates: Vec<(Option<Period>, TopicCounts)>,
     pub page_only: bool,
-    pub conversation: bool,
     pub truncated: bool,
     pub needs_target: bool,
     /// Explicit backlinks allow only the selected Page's references, including an empty set.
@@ -139,7 +138,7 @@ fn collect(cache: &WorkspaceCache) -> Vec<Note<'_>> {
 pub(super) fn resolve<'a>(
     cache: &'a WorkspaceCache,
     locator: &NoteLocator,
-) -> Option<(&'a Page, SourceSpan)> {
+) -> Option<(&'a Page, &'a super::Block)> {
     if !allowed(&locator.page_id) {
         return None;
     }
@@ -157,7 +156,7 @@ pub(super) fn resolve<'a>(
             .iter()
             .find(|b| b.block_span.start() == locator.offset && matches(page, b.block_span))
     {
-        return Some((page, block.block_span));
+        return Some((page, block));
     }
     let mut found = None;
     for page in cache.pages().values().filter(|p| {
@@ -171,7 +170,7 @@ pub(super) fn resolve<'a>(
             if found.is_some() {
                 return None;
             }
-            found = Some((page, span));
+            found = Some((page, block));
         }
     }
     found
@@ -297,13 +296,7 @@ pub(super) fn indexed(cache: &WorkspaceCache, query: NoteQuery<'_>, index: &Lexi
         ..Default::default()
     };
     let mode = query.mode;
-    if mode == SearchMode::Conversation {
-        return NoteSearch {
-            conversation: true,
-            ..Default::default()
-        };
-    }
-    if mode == SearchMode::Clarify || query.periods.iter().any(|(a, b)| a > b) {
+    if query.periods.iter().any(|(a, b)| a > b) {
         return clarify();
     }
     let aggregate = mode == SearchMode::Aggregate;
@@ -339,6 +332,7 @@ pub(super) fn indexed(cache: &WorkspaceCache, query: NoteQuery<'_>, index: &Lexi
         && !aggregate
         && !page_only
         && !linked
+        && !matches!(query.follow_up, FollowUp::Before | FollowUp::After)
         && let Ok(scores) = index.scores(cache, &all, &terms, query.terms.len())
     {
         for (n, score) in all.iter_mut().zip(scores) {
@@ -346,10 +340,29 @@ pub(super) fn indexed(cache: &WorkspaceCache, query: NoteQuery<'_>, index: &Lexi
         }
     }
     let anchor = anchor_note(cache, &all, &query, &mut result);
-    if query.follow_up.is_some() && anchor.is_none() {
+    if query.follow_up != FollowUp::Independent && anchor.is_none() {
         return clarify();
     }
-    let (groups, outside) = partition(&all, &query, &result);
+    let background = if let Some(anchor) = &anchor
+        && !query.strict
+        && !aggregate
+        && query.periods.is_empty()
+        && query.follow_up != FollowUp::Related
+        && !result.thread_topics.is_empty()
+    {
+        let day: Vec<_> = all
+            .iter()
+            .filter(|n| n.date == anchor.date && n.page != anchor.page)
+            .cloned()
+            .collect();
+        expansion::neighbours(&day, anchor, &result.thread_topics, &query)
+            .into_iter()
+            .map(|(i, _)| evidence(&day[i], "same-day background", &terms))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let (groups, outside) = partition(all, &query, &result);
     // Rank each requested interval independently. A busy recent month cannot
     // occupy the older period's slots. Retrospectives stay explicitly separate.
     let mut lanes = Vec::new();
@@ -358,33 +371,15 @@ pub(super) fn indexed(cache: &WorkspaceCache, query: NoteQuery<'_>, index: &Lexi
         let rows = in_window(
             group,
             i,
-            anchor,
+            anchor.as_ref(),
             &query,
             &terms,
             &mut result,
             &mut matched_topics,
         );
-        lanes.push(rows.into_iter());
+        lanes.push(rows);
     }
-    if let Some(anchor) = anchor
-        && !query.strict
-        && !aggregate
-        && query.periods.is_empty()
-        && query.follow_up != Some(FollowUp::Related)
-        && !result.thread_topics.is_empty()
-    {
-        let day: Vec<_> = all
-            .iter()
-            .filter(|n| n.date == anchor.date && n.page != anchor.page)
-            .cloned()
-            .collect();
-        let background = expansion::neighbours(&day, anchor, &result.thread_topics, &query)
-            .into_iter()
-            .map(|(i, _)| evidence(&day[i], "same-day background", &terms))
-            .collect::<Vec<_>>();
-        lanes.push(background.into_iter());
-    }
-
+    lanes.push(background);
     matched_topics.extend(result.thread_topics.iter().cloned());
     for (period, group) in outside {
         if linked || page_only {
@@ -397,7 +392,7 @@ pub(super) fn indexed(cache: &WorkspaceCache, query: NoteQuery<'_>, index: &Lexi
                 query.limit(),
                 &mut result.truncated,
             );
-            lanes.push(rows.into_iter());
+            lanes.push(rows);
             continue;
         }
         let other = outside_window(
@@ -408,22 +403,32 @@ pub(super) fn indexed(cache: &WorkspaceCache, query: NoteQuery<'_>, index: &Lexi
             &matched_topics,
             &mut result.truncated,
         );
-        lanes.push(other.into_iter());
+        lanes.push(other);
     }
-    merge(lanes, query.limit(), result)
+    result.notes = interleave(lanes, |hit| {
+        (hit.locator.page_id.clone(), hit.locator.offset)
+    })
+    .take(query.limit() + 1)
+    .collect();
+    result.truncated |= result.notes.len() > query.limit();
+    result.notes.truncate(query.limit());
+    result
 }
 
 fn anchor_note<'a>(
     cache: &WorkspaceCache,
-    all: &'a [Note<'a>],
+    all: &[Note<'a>],
     query: &NoteQuery,
     result: &mut NoteSearch,
-) -> Option<&'a Note<'a>> {
-    let direction = query.follow_up?;
-    let (page, span) = resolve(cache, query.anchor?)?;
+) -> Option<Note<'a>> {
+    let direction = query.follow_up;
+    if direction == FollowUp::Independent {
+        return None;
+    }
+    let (page, block) = resolve(cache, query.anchor?)?;
     let note = all
         .iter()
-        .find(|n| n.page == &page.page_id && n.span == span)?;
+        .find(|n| n.page == &page.page_id && n.span == block.block_span)?;
     result.thread_topics = ranking::thread_topics(note);
     if query.mode == SearchMode::Aggregate
         && result.thread_topics.is_empty()
@@ -449,7 +454,7 @@ fn anchor_note<'a>(
         }
         result.strict = true;
     }
-    Some(note)
+    Some(note.clone())
 }
 
 fn in_window(
@@ -573,73 +578,65 @@ fn outside_window(
 type Outside<'a> = BTreeMap<Option<Period>, Vec<Note<'a>>>;
 
 fn partition<'a>(
-    all: &[Note<'a>],
+    mut all: Vec<Note<'a>>,
     query: &NoteQuery,
     result: &NoteSearch,
 ) -> (Vec<Vec<Note<'a>>>, Outside<'a>) {
-    let mut groups: Vec<Vec<Note>> = (0..result.periods.len().max(1))
-        .map(|_| Vec::new())
-        .collect();
-    // Each outside record belongs to its nearest focus interval. Undated Pages
-    // have their own group, so page matches cannot crowd out dated evidence.
-    let mut outside: BTreeMap<Option<Period>, Vec<Note>> = BTreeMap::new();
+    if result.linked_only {
+        let target = query.page.as_ref().unwrap();
+        all.retain(|n| n.link_to(target).is_some());
+    } else if result.page_only {
+        all.retain(|n| Some(n.page) == query.page.as_ref());
+    } else if query.mode == SearchMode::Aggregate {
+        all.retain(|n| n.date.is_some());
+    }
+    let mut outside = Outside::new();
+    if result.periods.is_empty() {
+        return (vec![all], outside);
+    }
+    let mut groups = vec![Vec::new(); result.periods.len()];
     for note in all {
-        if result.linked_only && note.link_to(query.page.as_ref().unwrap()).is_none()
-            || result.page_only && Some(note.page) != query.page.as_ref()
-            || query.mode == SearchMode::Aggregate && !result.linked_only && note.date.is_none()
-        {
-            continue;
-        }
-        if result.periods.is_empty() {
-            groups[0].push(note.clone());
-        } else {
-            let mut matched = false;
-            for (i, &(start, end)) in result.periods.iter().enumerate() {
-                if note.date.is_some_and(|date| (start..=end).contains(&date)) {
-                    groups[i].push(note.clone());
-                    matched = true;
-                }
+        let mut matches = result
+            .periods
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(start, end))| {
+                note.date.is_some_and(|date| (start..=end).contains(&date))
+            });
+        if let Some((first, _)) = matches.next() {
+            // Only overlapping date ranges need a second copy.
+            for (i, _) in matches {
+                groups[i].push(note.clone());
             }
-            if !matched && !result.strict {
-                let nearest = note.date.and_then(|day| {
-                    result
-                        .periods
-                        .iter()
-                        .copied()
-                        .min_by_key(|&(a, b)| (day - day.clamp(a, b)).num_days().abs())
-                });
-                outside.entry(nearest).or_default().push(note.clone());
-            }
+            groups[first].push(note);
+        } else if !result.strict {
+            // Undated Pages get a lane of their own.
+            let nearest = note.date.and_then(|day| {
+                result
+                    .periods
+                    .iter()
+                    .copied()
+                    .min_by_key(|&(a, b)| (day - day.clamp(a, b)).num_days().abs())
+            });
+            outside.entry(nearest).or_default().push(note);
         }
     }
-
     (groups, outside)
 }
 
-fn merge(
-    mut lanes: Vec<std::vec::IntoIter<NoteEvidence>>,
-    limit: usize,
-    mut result: NoteSearch,
-) -> NoteSearch {
+// Take one distinct result per seed or period before returning to the first.
+fn interleave<T, K: Ord>(groups: Vec<Vec<T>>, key: impl Fn(&T) -> K) -> impl Iterator<Item = T> {
+    let mut lanes: VecDeque<_> = groups.into_iter().map(Vec::into_iter).collect();
     let mut seen = BTreeSet::new();
-    loop {
-        let len = result.notes.len();
-        for lane in &mut lanes {
-            if let Some(hit) =
-                lane.find(|hit| seen.insert((hit.locator.page_id.clone(), hit.locator.offset)))
-            {
-                if result.notes.len() >= limit {
-                    result.truncated = true;
-                    return result;
-                }
-                result.notes.push(hit)
+    std::iter::from_fn(move || {
+        while let Some(mut lane) = lanes.pop_front() {
+            if let Some(hit) = lane.find(|hit| seen.insert(key(hit))) {
+                lanes.push_back(lane);
+                return Some(hit);
             }
         }
-        if result.notes.len() == len {
-            break;
-        }
-    }
-    result
+        None
+    })
 }
 
 fn ranked(
@@ -764,7 +761,7 @@ mod tests {
     #[test]
     fn unspecified_note_requires_clarification_and_never_defaults_to_open_page() {
         let cache = WorkspaceCache::from_pages([file("pages/Project.md", "- unrelated")]);
-        for mode in [SearchMode::Page, SearchMode::Backlinks, SearchMode::Clarify] {
+        for mode in [SearchMode::Page, SearchMode::Backlinks] {
             let r = retrieve(
                 &cache,
                 NoteQuery {
@@ -791,7 +788,7 @@ mod tests {
         let anchor = hits_for(&cache, "pivot").remove(0).locator;
         let make = |direction| NoteQuery {
             anchor: Some(&anchor),
-            follow_up: Some(direction),
+            follow_up: direction,
             strict: true,
             ..Default::default()
         };
@@ -823,7 +820,7 @@ mod tests {
         let locator = hits_for(&cache, "original").remove(0).locator;
         cache.upsert_page(file("pages/A.md", "- 새로 삽입\n- original\n"));
         assert_eq!(
-            resolve(&cache, &locator).unwrap().1.start(),
+            resolve(&cache, &locator).unwrap().1.block_span.start(),
             "- 새로 삽입\n".len()
         );
         cache.upsert_page(file("pages/A.md", "- replacement"));
