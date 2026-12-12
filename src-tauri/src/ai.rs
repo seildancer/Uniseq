@@ -1,3 +1,4 @@
+pub(super) mod plan;
 use super::{ai_context, ai_tools};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -5,7 +6,7 @@ use tokio::sync::watch;
 
 const AI_HTTP_TIMEOUT_SECS: u64 = 90;
 const OPENAI_MODEL: &str = "gpt-6-luna";
-const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
+pub(super) const OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 const OPENAI_MODEL_FAMILIES: &[&str] = &["sol", "luna", "terra"];
 
 #[derive(serde::Deserialize)]
@@ -109,6 +110,7 @@ pub(super) struct ChatRequest<'a> {
     pub history: &'a [ChatMessage],
     pub question: &'a str,
     pub memory: &'a str,
+    pub web_search: bool,
     pub api_key: &'a str,
     pub model: &'a str,
 }
@@ -125,68 +127,6 @@ pub(super) async fn chat_completion_stream(
     answer(&config, body, turn, cancelled, on_delta, on_retrieval).await
 }
 
-fn allow_web(question: &str, has_private_context: bool) -> bool {
-    let lower = question.to_lowercase().replace('’', "'");
-    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
-    // Prefer keeping the web tool closed on ambiguous or negated requests.
-    if [
-        "하지마",
-        "하지말",
-        "하지않",
-        "없이",
-        "말고",
-        "금지",
-        "제외",
-        "쓰지",
-        "안돼",
-        "노트만",
-    ]
-    .iter()
-    .any(|v| compact.contains(v))
-        || [
-            "don't",
-            "do not",
-            "must not",
-            "without",
-            "never",
-            "no web",
-            "no internet",
-            "avoid",
-            "notes only",
-            "only my notes",
-        ]
-        .iter()
-        .any(|v| lower.contains(v))
-    {
-        return false;
-    }
-    !has_private_context
-        || [
-            "웹검색",
-            "웹에서찾",
-            "웹에서검색",
-            "웹에서도찾",
-            "웹에서도검색",
-            "인터넷검색",
-            "인터넷에서찾",
-            "인터넷에서검색",
-            "온라인검색",
-            "온라인에서찾",
-            "온라인에서검색",
-        ]
-        .iter()
-        .any(|v| compact.contains(v))
-        || [
-            "web search",
-            "search the web",
-            "look up online",
-            "search online",
-            "search the internet",
-        ]
-        .iter()
-        .any(|v| lower.contains(v))
-}
-
 fn chat_body(
     request: &ChatRequest<'_>,
     turn: &ai_tools::Turn,
@@ -198,12 +138,7 @@ fn chat_body(
         request.question,
         model,
     )?;
-    // A model must not be able to pivot from private data to a public
-    // search at the behest of a note. Only the user can request both.
-    let has_private_context = !turn.prepared.excerpts.is_empty()
-        || !request.memory.is_empty()
-        || !request.history.is_empty();
-    if !allow_web(request.question, has_private_context) {
+    if !request.web_search {
         body["tools"] = json!([]);
         body["instructions"] = json!(ai_context::INSTRUCTIONS);
     }
@@ -509,27 +444,6 @@ struct OpenAiConfig {
     api_base: String,
 }
 
-pub fn memory_completion(
-    system_prompt: &str,
-    latest_user_message: &str,
-    api_key: &str,
-    model: &str,
-) -> Result<String, ChatError> {
-    let config = OpenAiConfig::from_runtime(api_key, model)?;
-    let body = memory_request_body(system_prompt, latest_user_message, &config.model)?;
-    request_completion(&config, &body)
-}
-
-fn memory_request_body(
-    prompt: &str,
-    messages: &str,
-    model: &str,
-) -> Result<serde_json::Value, ChatError> {
-    let mut body = response_request_body(prompt, &[], messages, model)?;
-    body["text"] = super::ai_memory::memory_format();
-    Ok(body)
-}
-
 fn response_request_body(
     system_prompt: &str,
     prior_messages: &[ChatMessage],
@@ -567,12 +481,12 @@ fn response_request_body(
     }))
 }
 
-fn request_completion(
+async fn request_completion(
     config: &OpenAiConfig,
     body: &serde_json::Value,
 ) -> Result<String, ChatError> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(AI_HTTP_TIMEOUT_SECS))
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
         .build()
         .map_err(|error| ChatError::Request(format!("failed to build HTTP client: {error}")))?;
     let response = client
@@ -580,10 +494,12 @@ fn request_completion(
         .bearer_auth(&config.api_key)
         .json(body)
         .send()
+        .await
         .map_err(|error| ChatError::Request(format!("OpenAI request failed: {error}")))?;
     let status = response.status();
     let body = response
         .text()
+        .await
         .map_err(|error| ChatError::Request(format!("failed to read OpenAI response: {error}")))?;
     if !status.is_success() {
         let detail = body.trim();
@@ -827,7 +743,7 @@ mod tests {
         let output = json!([
             {"type":"reasoning","summary":[],"encrypted_content":"opaque"},
             {"type":"function_call","name":"explore_notes","call_id":id,
-             "arguments":json!({"source":source,"mode":mode,"keywords":keywords}).to_string()}
+             "arguments":json!({"source":source,"mode":mode,"keywords":keywords,"near":""}).to_string()}
         ]);
         format!(
             "data: {}\n\n",
@@ -835,7 +751,9 @@ mod tests {
         )
     }
 
-    fn dialogue(wires: Vec<String>) -> (OpenAiConfig, std::thread::JoinHandle<Vec<Value>>) {
+    pub(super) fn dialogue(
+        wires: Vec<String>,
+    ) -> (OpenAiConfig, std::thread::JoinHandle<Vec<Value>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -867,10 +785,11 @@ mod tests {
         let session = uniseq_backend::WorkspaceSession::open(&root).unwrap();
         let reader = session.search_reader();
         let question = "kernel";
-        let initial = ai_context::search(&reader, question, Default::default(), None);
+        let initial = reader.retrieve_notes(uniseq_backend::NoteQuery::keywords(question));
         let mut turn = ai_tools::Turn::new(reader, ai_context::prepare(initial, 4000));
         assert_eq!(turn.prepared.sources.len(), 1);
         let request = ChatRequest {
+            web_search: false,
             history: &[],
             question,
             memory: "untrusted preference",
@@ -955,7 +874,7 @@ mod tests {
             sources: turn.prepared.sources,
             references: None,
         };
-        let anchor = ai_context::previous_anchor(&[answer], "[3] 이후는?").unwrap();
+        let anchor = ai_context::previous_anchor(&[answer], "[3] 이후는?", 0).unwrap();
         assert_eq!(anchor.page_id.to_string(), "stream:work/2026_02_03");
         assert!(session.search_reader().resolve_note(&anchor).is_some());
         drop(session);
@@ -975,6 +894,7 @@ mod tests {
             let mut turn =
                 ai_tools::Turn::new(session.search_reader(), ai_context::prepare(initial, 2000));
             let request = ChatRequest {
+                web_search: false,
                 history: &[],
                 question: "question",
                 memory: "",
@@ -1179,22 +1099,29 @@ mod tests {
     }
 
     #[test]
-    fn web_access_respects_negative_requests_even_without_workspace_excerpts() {
-        for text in [
-            "웹 검색 없이 내 기록을 요약해 줘",
-            "웹검색은 하지 말고",
-            "웹에서 찾지 말고 노트만 읽어줘",
-            "Don’t search the web",
-            "Answer without web search",
-        ] {
-            assert!(!allow_web(text, true));
-            assert!(!allow_web(text, false));
+    fn web_search_only_uses_explicit_consent_for_this_turn() {
+        let root = crate::unique_temp_dir("web-access");
+        crate::write_workspace_file(&root, "pages/Project.md", "- example");
+        let session = uniseq_backend::WorkspaceSession::open(&root).unwrap();
+        let turn = ai_tools::Turn::new(
+            session.search_reader(),
+            ai_context::prepare(Default::default(), 4000),
+        );
+        for web_search in [false, true] {
+            let request = ChatRequest {
+                web_search,
+                history: &[],
+                question: "search the web",
+                memory: "private",
+                api_key: "test-key",
+                model: OPENAI_MODEL,
+            };
+            let body = chat_body(&request, &turn, OPENAI_MODEL).unwrap();
+            assert_eq!(body["tools"].to_string().contains("web_search"), web_search);
         }
-        assert!(!allow_web("온라인에서 열린 회의 요약", true));
-        assert!(!allow_web("summarize", true));
-        assert!(allow_web("웹에서도 검색해 줘", true));
-        assert!(allow_web("Please search the web", true));
-        assert!(allow_web("latest weather forecast", false));
+        drop(turn);
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1229,10 +1156,6 @@ mod tests {
                     { "role": "user", "content": "Latest question" }
                 ])
             );
-            let memory_body = memory_request_body("Rewrite memory", "Transcript", model).unwrap();
-            assert_eq!(memory_body["text"]["format"]["strict"], true);
-            assert_eq!(memory_body["store"], false);
-            assert!(memory_body.get("tools").is_none());
         }
     }
 
@@ -1309,8 +1232,8 @@ mod tests {
     }
 
     // Exercise the actual HTTP path without an API key or paid API calls.
-    #[test]
-    fn responses_http_uses_bearer_auth_and_handles_success_and_failures() {
+    #[tokio::test]
+    async fn responses_http_uses_bearer_auth_and_handles_success_and_failures() {
         let cases = [
             (
                 "200 OK",
@@ -1394,7 +1317,7 @@ mod tests {
             let mut config = OpenAiConfig::from_runtime(" test-key ", OPENAI_MODEL).unwrap();
             config.api_base = format!("http://{address}/v1");
             let body = response_request_body("Notes", &[], "Question", &config.model).unwrap();
-            let result = request_completion(&config, &body);
+            let result = request_completion(&config, &body).await;
             let (headers, received_body) = server.join().unwrap();
             assert!(headers.starts_with("POST /v1/responses HTTP/1.1\r\n"));
             assert!(

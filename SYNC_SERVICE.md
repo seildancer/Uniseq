@@ -42,9 +42,9 @@ The app stores this identity in `uniseq/sync-config.json` inside the local works
 
 ### AI chat files
 
-Regular conversations under `uniseq/ai/sessions/` and the owner’s `uniseq/ai/memory.md` use the same file protocol as other workspace files. Each session JSON contains its own source references, saved statements and processing checkpoint. A conversation can therefore be resumed from a single synced file. Temporary conversations have no session file. The OpenAI key stays in device configuration.
+Regular conversations under `uniseq/ai/sessions/` and the owner’s `uniseq/ai/memory.md` use the same file protocol as other workspace files. Each session JSON contains its own source references and saved statements. A completed turn and its optional memory are committed together. A conversation can therefore be resumed from a single synced file. Temporary conversations have no session file. The OpenAI key stays in device configuration.
 
-The client excludes `uniseq/ai/.cache/` in both directions, including initial download. The local embedding database is rebuilt from accessible notes on each device. Services should omit this directory from listings. The client detects competing edits and deletion versus edit conflicts. For two readable versions of the same conversation, the owner can retain the remote version at its current path and save the local version under a new session ID.
+The client excludes `uniseq/ai/.cache/` in both directions, including initial download. This directory contains the optional embedding cache and its consent marker. Each device using Uniseq Sync starts with semantic search disabled. After opt-in, regular chat gradually rebuilds the local database from accessible notes. The marker only applies to the current API key and workspace path. Services should omit this directory from listings. The client detects competing edits and deletion versus edit conflicts. For two readable versions of the same conversation, the owner can retain the remote version at its current path and save the local version under a new session ID.
 
 ## Service Discovery
 

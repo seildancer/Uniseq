@@ -132,13 +132,13 @@ AI and sync are support layers, not the core product.
 
 [Explore the interactive AI Chat architecture diagram (Korean)](docs/ai-chat.html)
 
-Open AI Chat beside a note and ask a question. You can switch from “summarize this note” to a workspace question in the same conversation. Click a numbered citation to select the original passage in a Page or Stream. Ask “what happened after [2]?” to use that citation from the last answer as a date and topic reference.
+Ask a question without choosing a scope. Chat searches across the workspace regardless of which Page was open. Name a Page or click a citation to check the original passage. Ask "what happened after [2]?" to follow the topic of a specific citation from the previous answer.
 
-- Search runs on the device and excludes Diary. It combines words, multilingual E5 embeddings, page links and dates. While indexing is incomplete, chat can still use text and links. Period counts measure distinct outlines with each page link.
-- The app bundles about 147 MB of model, tokenizer and WebAssembly assets. It loads the model in a worker for a connected chat. A rebuildable SQLite cache under `uniseq/ai/.cache/` stays on the device.
-- Enter your OpenAI API key in the app. The key stays in this device’s app configuration. Answer generation sends your question, recent chat context, relevant excerpts and any applicable memory to the OpenAI Responses API with `store: false`. Web search is available to the model. No external embedding service is required.
-- Regular chats sync through workspace files in `uniseq/ai/sessions/`. A background request to GPT-6 Luna can select exact statements from your messages as preferences and decisions. **Workspace memory** shows their source and lets you edit or forget them. Deleting a chat also removes its own saved statements. Notes in `uniseq/ai/memory.md`, including memory created by older versions, are managed separately.
-- **Temporary** skips saved conversations and workspace memory. Selected note excerpts and chat messages still go to OpenAI.
+- Connect your OpenAI API key in the app. It stays in device settings. OpenAI plans the search using your question, the local date and recent messages. The app searches the workspace locally with SQLite FTS5, Page links, hierarchy and dates. Diary is excluded. For comparisons it looks for plans and retrospectives around each period. Exact counts use when an outline was recorded.
+- Answer generation can request two more local lookups. It receives recent messages, selected excerpts and applicable memory through OpenAI Responses. Planning and answers use `store: false`. The **Web** button allows web search for one message. A search may include information from the conversation or notes.
+- **Semantic search** is optional and off by default. Enabling it allows regular chat to send the question and, in batches, all Page and Stream text except Diary to OpenAI for paid embeddings. A rebuildable SQLite cache in `uniseq/ai/.cache/` stores hashes and note vectors. It is excluded from Uniseq Sync. A different API key or workspace path requires fresh consent. Disabling the setting clears the local embedding cache.
+- Regular chats sync through workspace files in `uniseq/ai/sessions/`. As part of planning, the selected model can suggest one exact line from your current message as a lasting preference or decision. The app validates the quote and saves it together with a completed answer. **Workspace memory** shows their source and lets you edit or forget them. Deleting a chat also removes its own saved statements. Notes in `uniseq/ai/memory.md`, including memory created by older versions, are managed separately.
+- **Temporary** skips saved conversations, workspace memory and embeddings. Selected note excerpts and chat messages still go to OpenAI.
 - **Keep both chats** in the sync conflict view restores the remote version and saves your local conversation as a separate copy.
 
 ## Current Status

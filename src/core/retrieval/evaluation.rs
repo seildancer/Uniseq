@@ -6,7 +6,6 @@ use std::time::Instant;
 
 #[derive(Deserialize)]
 struct Fixture {
-    today: String,
     notes: Vec<(String, String, String)>,
     cases: Vec<Case>,
 }
@@ -16,7 +15,10 @@ struct Case {
     name: String,
     query: String,
     previous: Option<String>,
-    current: Option<String>,
+    keywords: String,
+    alternatives: String,
+    mode: String,
+    period: Option<(String, String)>,
     anchor: Option<String>,
     required: Vec<String>,
     #[serde(default)]
@@ -28,17 +30,21 @@ struct Case {
     needle: Option<String>,
 }
 
+fn range(from: &str, to: &str) -> Period {
+    (from.parse().unwrap(), to.parse().unwrap())
+}
+
 #[test]
 fn bilingual_workspace() {
     let fixture: Fixture =
         serde_json::from_str(include_str!("../../../tests/fixtures/ai-retrieval.json")).unwrap();
     let mut documents = BTreeMap::<_, String>::new();
     let mut ids = BTreeMap::new();
-    let mut locations = BTreeMap::new();
+
     for (id, path, text) in fixture.notes {
         let page = PageId::from_workspace_path(path).unwrap();
         let document = documents.entry(page.clone()).or_default();
-        locations.insert(id.clone(), (page.clone(), document.len()));
+
         ids.insert((page, document.len()), id);
         document.push_str(&format!(
             "- {}\n",
@@ -51,7 +57,6 @@ fn bilingual_workspace() {
             .unwrap()
             .with_blocks(blocks)
     }));
-    let today = NaiveDate::parse_from_str(&fixture.today, "%Y_%m_%d").unwrap();
     let mut required = 0;
     let mut found = 0;
     let mut seed_total = 0;
@@ -60,21 +65,32 @@ fn bilingual_workspace() {
     let mut elapsed = std::time::Duration::ZERO;
     let id = |hit: &NoteEvidence| &ids[&(hit.locator.page_id.clone(), hit.locator.offset)];
     for case in fixture.cases {
+        // The fixture supplies expected plans, not an imitation of language understanding.
         let previous = case
             .previous
-            .as_ref()
-            .map(|q| retrieve(&cache, NoteQuery::new(q, today)));
-        let mut request = NoteQuery::new(&case.query, today);
+            .as_deref()
+            .map(|q| retrieve(&cache, NoteQuery::keywords(q)));
+        let mut request = NoteQuery::keywords(&case.keywords);
+        request.mode = match case.mode.as_str() {
+            "aggregate" => SearchMode::Aggregate,
+            "timeline" => SearchMode::Timeline,
+            "clarify" => SearchMode::Clarify,
+            "explore" => SearchMode::Explore,
+            "lookup" => SearchMode::Lookup,
+            _ => panic!("unknown mode"),
+        };
+        request.alternatives = query::terms(&case.alternatives);
+        if let Some((from, to)) = case.period {
+            request.periods.push(range(&from, &to));
+        }
         if let Some(anchor) = &case.anchor {
             let hit = &previous.as_ref().unwrap().notes[0];
             assert_eq!(id(hit), anchor);
             request.anchor = Some(&hit.locator);
+            request.follow_up = Some(FollowUp::After);
+            request.strict = true;
         }
-        if let Some(current) = &case.current {
-            let (page, offset) = &locations[current];
-            request.current_page = Some(page);
-            request.cursor = Some(*offset);
-        }
+        assert!(!case.query.is_empty());
         let start = Instant::now();
         let result = retrieve(&cache, request);
         elapsed += start.elapsed();
@@ -119,7 +135,7 @@ fn bilingual_workspace() {
             );
         }
         if case.name == "quarter" {
-            let stats = result.aggregate.unwrap();
+            let stats = &result.aggregates[0].1;
             assert_eq!((stats.total, stats.untagged), (5, 2));
             assert_eq!(
                 stats.topics[0],
@@ -155,32 +171,36 @@ fn period_queries_restrict_topic_counts_and_untagged_followups() {
         file("work/2026_12_10.md", "- search pilot followup"),
         file("DIARY/2026_12_03.md", "- 검색 비밀 [[Index]]"),
     ]);
-    let today = "2026-12-11".parse().unwrap();
-    for q in [
-        "지난주 검색을 몇 번 언급했어?",
-        "How often did I mention search last week?",
+    let last_week = range("2026-11-30", "2026-12-06");
+    let request = NoteQuery {
+        mode: SearchMode::Aggregate,
+        periods: vec![last_week],
+        alternatives: vec!["search".to_owned()],
+        ..NoteQuery::keywords("검색")
+    };
+    let result = retrieve(&cache, request);
+    let counts = &result.aggregates[0].1;
+    assert_eq!(counts.total, 3);
+    assert_eq!(counts.topics, vec![(PageId::new(["Index"]).unwrap(), 3)]);
+    for (period, count) in [
+        (range("2026-12-10", "2026-12-10"), 1),
+        (range("2026-12-03", "2026-12-03"), 1),
+        (range("2026-12-04", "2026-12-10"), 3),
+        (range("2026-11-01", "2026-11-30"), 1),
+        (range("2026-10-01", "2026-12-31"), 7),
+        (range("2026-12-01", "2026-12-06"), 3),
     ] {
-        let result = retrieve(&cache, NoteQuery::new(q, today));
-        let counts = result.aggregate.unwrap();
-        assert_eq!(counts.total, 3, "{q}");
-        assert_eq!(counts.topics, vec![(PageId::new(["Index"]).unwrap(), 3)]);
-    }
-    for (q, count) in [
-        ("어제 기록", 1),
-        ("2026년 12월 3일", 1),
-        ("최근 7일 검색", 3),
-        ("2026년 11월 검색", 1),
-        ("2026년 4분기", 7),
-        ("2026년 12월 1일 ~ 2026년 12월 6일", 3),
-    ] {
-        assert_eq!(
-            retrieve(&cache, NoteQuery::new(q, today)).notes.len(),
-            count,
-            "{q}"
+        let r = retrieve(
+            &cache,
+            NoteQuery {
+                periods: vec![period],
+                strict: true,
+                ..Default::default()
+            },
         );
+        assert_eq!(r.notes.len(), count);
     }
-    assert!(retrieve(&cache, NoteQuery::new("2026년 13월 3일", today)).needs_target);
-    let first = retrieve(&cache, NoteQuery::new("proposal", today))
+    let first = retrieve(&cache, NoteQuery::keywords("proposal"))
         .notes
         .remove(0)
         .locator;
@@ -188,7 +208,10 @@ fn period_queries_restrict_topic_counts_and_untagged_followups() {
         &cache,
         NoteQuery {
             anchor: Some(&first),
-            ..NoteQuery::new("[1] 이후 지난주 기록", today)
+            follow_up: Some(FollowUp::After),
+            periods: vec![last_week],
+            strict: true,
+            ..NoteQuery::keywords("검색 search")
         },
     );
     assert_eq!(after.notes.len(), 3);
@@ -225,7 +248,7 @@ fn semantic_results_use_live_fingerprints_and_excerpt_the_best_window() {
             vectors: &vectors,
             question: &[1., 0.],
         }),
-        ..NoteQuery::new("놀라운 깨달음", "2026-12-11".parse().unwrap())
+        ..NoteQuery::keywords("놀라운 깨달음")
     };
     let result = retrieve(&cache, query.clone());
     assert_eq!(result.notes.len(), 1);
@@ -253,7 +276,16 @@ fn large_workspace_has_bounded_and_chronological_evidence() {
     let cache = WorkspaceCache::from_pages(pages);
     let start = Instant::now();
     let index = Lexical::default();
-    let run = || indexed(&cache, NoteQuery::new("milestone timeline", today), &index);
+    let run = || {
+        indexed(
+            &cache,
+            NoteQuery {
+                mode: SearchMode::Timeline,
+                ..NoteQuery::keywords("milestone")
+            },
+            &index,
+        )
+    };
     let first = run();
     println!("cold: {:?}", start.elapsed());
     let start = Instant::now();
@@ -289,7 +321,10 @@ fn broad_expansion_shares_the_budget_across_four_initial_matches() {
     let cache = WorkspaceCache::from_pages(pages);
     let hits = retrieve(
         &cache,
-        NoteQuery::new("nebula", "2026-01-03".parse().unwrap()),
+        NoteQuery {
+            mode: SearchMode::Explore,
+            ..NoteQuery::keywords("nebula")
+        },
     );
     assert!(hits.notes[..4].iter().all(|n| n.text.contains("nebula")));
     let coverage = ["A", "B", "C", "D"].map(|p| {
@@ -336,7 +371,10 @@ fn page_scope_keeps_every_accessible_link_within_budget_across_streams() {
     pages.push(file("Diary/2026_01_01.md", "- secret [[Atlas/Search]]"));
     let hits = retrieve(
         &WorkspaceCache::from_pages(pages),
-        NoteQuery::new("nebula", "2026-01-19".parse().unwrap()),
+        NoteQuery {
+            mode: SearchMode::Explore,
+            ..NoteQuery::keywords("nebula")
+        },
     );
     assert!(!hits.truncated);
     assert!(
@@ -367,23 +405,30 @@ fn followup_separates_same_day_context_and_cross_topic_evidence_from_counts() {
         file("work/2026_02_08.md", "- 로컬 구현 [[Atlas/Search/Mobile]]"),
         file("Diary/2026_02_07.md", "- 검색 비밀 [[Atlas/Search]]"),
     ]);
-    let today = "2026-03-01".parse().unwrap();
-    let anchor = retrieve(&cache, NoteQuery::new("pivot", today))
+    let anchor = retrieve(&cache, NoteQuery::keywords("pivot"))
         .notes
         .remove(0)
         .locator;
-    let run = |q| {
+    let run = |periods: Vec<Period>, strict, mode| {
         retrieve(
             &cache,
             NoteQuery {
                 anchor: Some(&anchor),
-                ..NoteQuery::new(q, today)
+                follow_up: Some(FollowUp::After),
+                periods,
+                strict,
+                mode,
+                ..if mode == SearchMode::Aggregate {
+                    NoteQuery::default()
+                } else {
+                    NoteQuery::keywords("검색 변경")
+                }
             },
         )
     };
-    let hits = run("[1] 이후 검색 기능은 어떻게 바뀌었어?");
+    let hits = run(vec![], false, SearchMode::Explore);
     assert_eq!(
-        hits.period.unwrap().0,
+        hits.periods[0].0,
         "2026-02-06".parse::<NaiveDate>().unwrap()
     );
     println!(
@@ -406,32 +451,34 @@ fn followup_separates_same_day_context_and_cross_topic_evidence_from_counts() {
             .iter()
             .any(|n| n.reason == "prior topic" && n.text.contains("구현"))
     );
-    let strict = run("strictly after [1] only");
+    let strict = run(vec![], true, SearchMode::Explore);
     assert!(
         !strict
             .notes
             .iter()
             .any(|n| n.reason == "same-day background")
     );
-    let ranged = run("[1] 이후 2026년 2월 기록");
+    let ranged = run(
+        vec![range("2026-02-01", "2026-02-28")],
+        true,
+        SearchMode::Explore,
+    );
     assert!(
         !ranged
             .notes
             .iter()
             .any(|n| n.reason == "same-day background")
     );
-    for q in ["[1] 이후 2026년 2월 6일", "After [1], on 2026-02-06"] {
-        let specific = run(q);
-        assert_eq!(specific.notes.len(), 1);
-        assert!(specific.notes[0].text.contains("API 비용"), "{q}");
-    }
-    for q in [
-        "[1] 이후 2026년 2월 몇 번?",
-        "[1] 이후 몇 번?",
-        "how many after [1]?",
-    ] {
-        let aggregate = run(q);
-        assert_eq!(aggregate.aggregate.unwrap().total, 1);
+    let specific = run(
+        vec![range("2026-02-06", "2026-02-06")],
+        true,
+        SearchMode::Explore,
+    );
+    assert_eq!(specific.notes.len(), 1);
+    assert!(specific.notes[0].text.contains("API 비용"));
+    for periods in [vec![range("2026-02-01", "2026-02-28")], vec![]] {
+        let aggregate = run(periods, true, SearchMode::Aggregate);
+        assert_eq!(aggregate.aggregates[0].1.total, 1);
         assert_eq!(aggregate.notes.len(), 1);
     }
 }
@@ -450,8 +497,8 @@ fn scope_confirmations_require_prose_not_tags_or_a_single_incidental_word() {
         ),
         file("work/2026_02_07.md", "- 기획서 [[Atlas/Search]]"),
     ]);
-    let today = "2026-05-04".parse().unwrap();
-    let anchor = retrieve(&cache, NoteQuery::new("pivot", today))
+
+    let anchor = retrieve(&cache, NoteQuery::keywords("pivot"))
         .notes
         .remove(0)
         .locator;
@@ -459,7 +506,8 @@ fn scope_confirmations_require_prose_not_tags_or_a_single_incidental_word() {
         &cache,
         NoteQuery {
             anchor: Some(&anchor),
-            ..NoteQuery::new("after that", today)
+            follow_up: Some(FollowUp::After),
+            ..Default::default()
         },
     );
     assert_eq!(after.notes.len(), 2, "{:?}", after.notes);
@@ -489,21 +537,20 @@ fn backlinks_use_actual_page_references_including_empty_pages_and_nested_outline
         file("ideas/2026_11_01.md", "- proposal [[Atlas/Search/Mobile]]"),
         file("DIARY/2026_11_02.md", "- secret [[Atlas/Search]]"),
     ]);
-    let run = |q| {
+    let run = |mode, periods: Vec<Period>| {
         retrieve(
             &cache,
             NoteQuery {
-                current_page: Some(&id),
-                ..NoteQuery::new(q, "2026-12-11".parse().unwrap())
+                page: Some(id.clone()),
+                mode,
+                periods,
+                strict: true,
+                ..Default::default()
             },
         )
     };
-    for q in [
-        "이 페이지와 연결된 기록",
-        "linked references to this page",
-        "backlinks for the current page",
-    ] {
-        let result = run(q);
+    {
+        let result = run(SearchMode::Backlinks, vec![]);
         assert!(result.linked_only && !result.needs_target && !result.truncated);
         assert_eq!(result.thread_topics, BTreeSet::from([id.clone()]));
         assert_eq!(result.notes.len(), 3);
@@ -517,51 +564,22 @@ fn backlinks_use_actual_page_references_including_empty_pages_and_nested_outline
         assert!(result.notes.iter().any(|n| n.text.contains("proposal")));
         assert!(result.notes.iter().any(|n| n.text.contains("spec")));
     }
-    let stats = run("how many linked references to this page?")
-        .aggregate
-        .unwrap();
+    let stats = &run(SearchMode::Aggregate, vec![]).aggregates[0].1;
     assert_eq!(stats.total, 3);
     assert_eq!(stats.topics.len(), 2);
     assert_eq!(stats.topics[0], (id.clone(), 2));
-    let last_month = run("지난달 이 페이지와 연결된 기록 몇 개?");
-    assert_eq!(last_month.aggregate.unwrap().total, 1);
+    let last_month = run(
+        SearchMode::Aggregate,
+        vec![range("2026-11-01", "2026-11-30")],
+    );
+    assert_eq!(last_month.aggregates[0].1.total, 1);
     assert_eq!(last_month.notes.len(), 1);
     assert!(last_month.notes[0].text.contains("proposal"));
-    let none = run("this month backlinks to this page");
+    let none = run(
+        SearchMode::Backlinks,
+        vec![range("2026-12-01", "2026-12-31")],
+    );
     assert!(none.linked_only && !none.needs_target && none.notes.is_empty());
-    let ordinary = run("this page");
+    let ordinary = run(SearchMode::Page, vec![]);
     assert!(!ordinary.linked_only && ordinary.notes.is_empty());
-}
-
-#[test]
-fn similar_past_exposes_only_the_intersected_period_to_later_searches() {
-    use super::tests::file;
-    let anchor = file("work/2026_10_15.md", "- current [[Search]]");
-    let id = anchor.page_id.clone();
-    let cache = WorkspaceCache::from_pages([
-        anchor,
-        file("work/2026_09_25.md", "- old [[Search]]"),
-        file("work/2026_10_12.md", "- past [[Search]]"),
-        file("ideas/2026_10_15.md", "- same [[Search]]"),
-        file("work/2026_10_25.md", "- newer [[Search]]"),
-    ]);
-    let day = |date: &str| date.parse::<NaiveDate>().unwrap();
-    let run = |q| {
-        retrieve(
-            &cache,
-            NoteQuery {
-                current_page: Some(&id),
-                cursor: Some(0),
-                ..NoteQuery::new(q, day("2026-12-11"))
-            },
-        )
-    };
-    let past = run("이거랑 비슷한 예전 노트");
-    assert_eq!(past.period, Some((NaiveDate::MIN, day("2026-10-14"))));
-    assert_eq!(past.notes.len(), 2);
-    let october = run("이거랑 비슷한 예전 노트 2026년 10월");
-    assert_eq!(october.period, Some((day("2026-10-01"), day("2026-10-14"))));
-    assert_eq!(october.notes.len(), 1);
-    let future = run("이거랑 비슷한 예전 노트 2026년 11월");
-    assert!(future.needs_target && future.notes.is_empty());
 }

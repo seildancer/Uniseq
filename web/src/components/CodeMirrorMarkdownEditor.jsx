@@ -10,7 +10,7 @@ import {
 } from "codemirror-live-markdown";
 import AutocompleteEditor from "./Autocomplete";
 import { NoteNavigationContext, WorkspaceContext } from "../WorkspaceContext.js";
-import { editorByteOffset, sourceSelection } from "../utils/aiChat.js";
+import { sourceSelection } from "../utils/aiChat.js";
 import { trackEditorActivity } from "../utils/editorActivity.js";
 import { externalMarkdownChange, preserveMarkdownLineEndings, readMarkdown, replaceExternalMarkdown } from "../utils/codeMirrorMarkdown";
 import { pageMatchesRefText } from "../utils/pageRefs";
@@ -37,8 +37,6 @@ export default function CodeMirrorMarkdownEditor({
 }) {
   const workspaceRoot = useContext(WorkspaceContext);
   const navigation = useContext(NoteNavigationContext);
-  const activeEditor = navigation?.editor;
-  const cursorReader = useRef(null);
   const activityRef = useRef(null);
   const parentRef = useRef(null);
   const viewRef = useRef(null);
@@ -126,18 +124,6 @@ export default function CodeMirrorMarkdownEditor({
     });
 
     viewRef.current = view;
-    const editor = {
-      pageId: documentKey,
-      read() {
-        const source = readMarkdown(view.state);
-        if (source !== latestProps.current.text) return null;
-        return {
-          cursor: editorByteOffset(source, view.state.selection.main.from),
-          revision: latestProps.current.revision,
-        };
-      },
-    };
-    cursorReader.current = editor;
     view.replaceExternalText = (source) => replaceExternalMarkdown(view, source);
     if (editorGetRef) editorGetRef.current = () => viewRef.current;
     const activity = trackEditorActivity({
@@ -179,7 +165,6 @@ export default function CodeMirrorMarkdownEditor({
         view.dispatch({ effects: editingAccess.reconfigure(EditorState.readOnly.of(false)) });
         if (placement && (placement.atEnd || view.state.selection.main.empty)) selectPosition(placement);
         placement = null;
-        if (activeEditor && /^(pages|stream):/.test(documentKey)) activeEditor.current = editor;
         latestProps.current.onFocusChange?.(true);
         return true;
       });
@@ -237,14 +222,12 @@ export default function CodeMirrorMarkdownEditor({
       document.removeEventListener("mouseup", clearMouseSelection);
       window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("blur", onWindowBlur);
-      cursorReader.current = null;
-      if (activeEditor?.current === editor) activeEditor.current = null;
       view.destroy();
       viewRef.current = null;
       if (editorGetRef) editorGetRef.current = null;
       if (focusEditorRef) focusEditorRef.current = null;
     };
-  }, [documentKey, syncPageId, workspaceRoot, editorGetRef, focusEditorRef, flushRef, showCards, activeEditor]);
+  }, [documentKey, syncPageId, workspaceRoot, editorGetRef, focusEditorRef, flushRef, showCards]);
 
   useLayoutEffect(() => {
     const target = navigation?.target;
@@ -258,12 +241,11 @@ export default function CodeMirrorMarkdownEditor({
           selection: range,
           effects: EditorView.scrollIntoView(range.anchor, { y: "center" }),
         });
-        activeEditor.current = cursorReader.current;
       }
       navigation.revealed(target, Boolean(range));
     });
     return () => cancelAnimationFrame(frame);
-  }, [navigation, documentKey, activeEditor]);
+  }, [navigation, documentKey]);
 
   return (
     <AutocompleteEditor

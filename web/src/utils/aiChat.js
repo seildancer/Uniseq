@@ -28,6 +28,8 @@ export function createClosedAiChatState(
     requestId: "",
     requestReady: false,
     retrieval: null,
+    searchNotice: "",
+    webSearch: false,
     retryMessage: "",
     retryFromIndex: null,
     responseStatus: "",
@@ -35,7 +37,6 @@ export function createClosedAiChatState(
     sessionId: "",
     sessionTitle: "",
     isPrivate: false,
-    sessions: [],
     previewSummary: "",
     truncated: false,
     messages: [],
@@ -95,6 +96,8 @@ export function applyLoadedAiChatSession(
     requestReady: false,
     requestId: "",
     retrieval: null,
+    searchNotice: "",
+    webSearch: false,
     retryMessage: "",
     retryFromIndex: null,
     responseStatus: "",
@@ -141,9 +144,11 @@ export function beginAiChatResponse(state, content, requestId, retry = false) {
       { role: "assistant", content: "" },
     ],
     draft: retry ? state.draft : "",
+    webSearch: retry ? state.webSearch : false,
     sending: true,
     requestReady: false,
     retrieval: null,
+    searchNotice: "",
     stopping: false,
     requestId,
     retryMessage: content,
@@ -176,14 +181,34 @@ const retrievalModes = new Map([
   ["unavailable", "Lookup unavailable"],
 ]);
 
+const preparationModes = new Map([
+  ["planning", "Planning the search…"],
+  ["indexing", "Indexing notes…"],
+  ["embedding_unavailable", "Semantic search unavailable. Using keywords and links."],
+  ["plan_unavailable", "Search planning unavailable. Using basic search."],
+]);
+
 // Progress is transient. Keep only counts and a known operation, never the
 // user's search terms, paths or additional fields from an event.
 export function applyAiChatRetrieval(state, event) {
   if (!state.sending || state.stopping || !state.requestId || event?.request_id !== state.requestId) return state;
   const { mode, round, added, total } = event;
-  if (!retrievalModes.has(mode) ||
-      ![round, added, total].every((n) => Number.isSafeInteger(n) && n >= 0) ||
-      added > total || round <= (state.retrieval?.round ?? -1)) return state;
+  if (![round, added, total].every((n) => Number.isSafeInteger(n) && n >= 0) || added > total) return state;
+  const pastPreparation = retrievalModes.has(state.retrieval?.mode);
+  // Planning and indexing can both report progress before retrieval round zero.
+  if (preparationModes.has(mode)) {
+    if (pastPreparation || round !== 0) return state;
+    if (mode === "embedding_unavailable" || mode === "plan_unavailable") {
+      const memoryNotice = state.isPrivate ? "" : " This message won’t update memory.";
+      const warning = preparationModes.get(mode) + (mode === "plan_unavailable" ? memoryNotice : "");
+      const searchNotice = state.searchNotice && state.searchNotice !== warning
+        ? "Search planning and semantic search unavailable. Using basic search." + memoryNotice
+        : warning;
+      return { ...state, retrieval: null, searchNotice };
+    }
+    return { ...state, retrieval: { mode, round, added, total } };
+  }
+  if (!retrievalModes.has(mode) || (pastPreparation && round <= state.retrieval.round)) return state;
   // A tool call can follow a streamed preamble. Replace only this pending
   // answer, never an earlier message or the user's draft.
   const last = state.messages.at(-1);
@@ -196,6 +221,8 @@ export function applyAiChatRetrieval(state, event) {
 export function retrievalStatus(progress) {
   if (!progress) return "Searching notes…";
   const { mode, added, total } = progress;
+  if (mode === "indexing" && total) return `Indexing notes · ${added}/${total}`;
+  if (preparationModes.has(mode)) return preparationModes.get(mode);
   const count = `${total} excerpt${total === 1 ? "" : "s"}`;
   if (mode === "initial") return total ? `Reviewing ${count}` : "No excerpts found yet";
   const change = (mode === "read" || mode === "unavailable") ? "" : added ? ` · +${added}` : " · No new excerpts";
@@ -206,27 +233,9 @@ export function shouldShowAiChatPreview(state) {
   return Boolean(state?.previewSummary);
 }
 
-// Keep editor text in the workspace. Only pass identity, revision and a byte
-// position to the local search command. Dual streams need an explicit cursor.
-export function aiChatView(selection, editor, today) {
-  let pageId = selection.kind === "page" ? selection.pageId
-    : selection.kind === "stream_single" ? `stream:${selection.streamName}/${selection.dateName}` : null;
-  if (editor?.pageId?.startsWith("stream:") && selection.kind !== "page") {
-    pageId = editor.pageId;
-  }
-  if (!pageId || /^stream:diary\//i.test(pageId)) return { today };
-  if (editor?.pageId !== pageId) return { today, page_id: pageId };
-  const cursor = editor.read();
-  return cursor ? { today, page_id: pageId, ...cursor } : { today };
-}
-
-export function editorByteOffset(text, position) {
-  // CodeMirror counts UTF-16 code units, treating CRLF as one newline.
-  let index = 0;
-  for (let i = 0; i < position && index < text.length; i++) {
-    index += text.startsWith("\r\n", index) ? 2 : 1;
-  }
-  return new TextEncoder().encode(text.slice(0, index)).length;
+// Navigation never influences retrieval. Web access is a per-message choice.
+export function aiChatView(root, today, webSearch = false) {
+  return { root: root.replaceAll("\\", "/"), today, web_search: webSearch === true };
 }
 
 export function sourceSelection(text, revision, handle) {
@@ -253,8 +262,9 @@ const sourceReasons = new Map([
   ["match", "Top match"],
   ["additional match", "Search match"],
   ["semantic match", "Similar meaning"],
-  ["current", "Current note"],
   ["period", "Date range"],
+  ["outside period", "Outside requested dates"],
+  ["page", "Requested page"],
   ["similar", "Similar note"],
   ["shared topic", "Shared topic"],
   ["linked reference", "Linked reference"],
@@ -313,6 +323,8 @@ export function applySyncedAiChatSession(current, id, session) {
     retryMessage: "",
     retryFromIndex: null,
     draft: current.draft || current.retryMessage,
+    searchNotice: "",
+    webSearch: session ? current.webSearch : false,
     error: session ? "" : "This conversation was deleted on another device.",
   };
 }

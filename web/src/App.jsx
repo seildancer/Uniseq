@@ -3,7 +3,6 @@ import { createPortal, flushSync } from "react-dom";
 import { NoteNavigationContext, WorkspaceContext } from "./WorkspaceContext.js";
 import Editor from "./Editor.jsx";
 import EditorBreadcrumb, { breadcrumbItemsForPageId } from "./components/EditorBreadcrumb.jsx";
-import { startLocalSearch } from "./search/localSearch.js";
 import AiChatPanel from "./components/AiChatPanel.jsx";
 import DiaryPinReset from "./components/DiaryPinReset.jsx";
 import {
@@ -905,8 +904,7 @@ export default function App() {
   const [aiChatModels, setAiChatModels] = useState(() => readCachedAiChatModels(localStorage));
   const [aiChatModelError, setAiChatModelError] = useState("");
   const [aiModelRefresh, setAiModelRefresh] = useState(0);
-  const [aiHistoryState, setAiHistoryState] = useState("loading");
-  const aiHistoryRequestRef = useRef(0);
+  const [aiHistoryRevision, setAiHistoryRevision] = useState(0);
   const aiChatModelRequestRef = useRef(null);
   useEffect(() => {
     if (!aiChat.apiKey) return;
@@ -1061,50 +1059,9 @@ export default function App() {
   loadedPageIdRef.current = loadedPageId;
   const aiChatOpenSeqRef = useRef(0);
   const aiChatRequestRef = useRef("");
-  const searchRef = useRef(null);
-  const preparingRef = useRef(null);
-  const [searchStatus, setSearchStatus] = useState("");
-  const useLocalSearch = Boolean(aiChat.isOpen && aiChat.apiKey && workspaceRoot);
-  useEffect(() => {
-    setSearchStatus("");
-    if (!useLocalSearch) return;
-    const client = startLocalSearch({
-      root: workspaceRoot.replaceAll("\\", "/"),
-      temporary: aiChat.isPrivate,
-      invoke,
-      onStatus: setSearchStatus,
-    });
-    searchRef.current = client;
-    return () => {
-      client.close();
-      searchRef.current = null;
-    };
-  }, [workspaceRoot, useLocalSearch, aiChat.isPrivate]);
   const [syncedChat, setSyncedChat] = useState(null);
-  const [failedMemoryUpdates, setFailedMemoryUpdates] = useState(() => new Set());
-  useEffect(() => {
-    setFailedMemoryUpdates(new Set());
-    if (mode !== "workspace" || !workspaceRoot) return;
-    let active = true;
-    const subscription = listen("ai-memory-status", ({ payload: [root, id, saved] }) => {
-      if (!active || root !== workspaceRoot.replaceAll("\\", "/")) return;
-      setFailedMemoryUpdates((current) => {
-        if (current.has(id) === !saved) return current;
-        const next = new Set(current);
-        if (saved) next.delete(id);
-        else next.add(id);
-        return next;
-      });
-    });
-    return () => {
-      active = false;
-      void subscription.then((stop) => stop(), () => {});
-    };
-  }, [mode, workspaceRoot]);
-  const noteEditorRef = useRef(null);
   const [sourceTarget, setSourceTarget] = useState(null);
   const noteNavigation = useMemo(() => ({
-    editor: noteEditorRef,
     target: sourceTarget,
     revealed(target, found) {
       setSourceTarget((pending) => pending === target ? null : pending);
@@ -1132,7 +1089,6 @@ export default function App() {
   const pagesById = useMemo(() => new Map(pages.map((page) => [page.page_id, page])), [pages]);
   const selection = selectionHistoryState.entries[selectionHistoryState.index] ?? defaultStreamSelection();
   useLayoutEffect(() => {
-    noteEditorRef.current = null;
     setSourceTarget((target) => {
       if (!target) return null;
       const page = selectionForPageId(target.source_page_id);
@@ -1407,25 +1363,13 @@ export default function App() {
     setActionError(null);
   }
 
-  async function refreshAiChatSessions() {
-    const seq = ++aiHistoryRequestRef.current;
-    setAiHistoryState("loading");
-    try {
-      const sessions = await invoke("list_ai_chat_sessions");
-      if (seq !== aiHistoryRequestRef.current) return;
-      setAiHistoryState("ready");
-      setAiChat((current) => ({
-        ...current,
-        sessions: Array.isArray(sessions) ? sessions : [],
-      }));
-    } catch {
-      if (seq === aiHistoryRequestRef.current) setAiHistoryState("error");
-    }
+  function invalidateAiChatHistory() {
+    setAiHistoryRevision((revision) => revision + 1);
   }
 
   function notifySyncedChat(id) {
     if (aiChat.isPrivate) return;
-    void refreshAiChatSessions();
+    invalidateAiChatHistory();
     if (id === aiChat.sessionId) setSyncedChat({ id, workspaceRoot });
   }
 
@@ -1477,10 +1421,6 @@ export default function App() {
     const requestId = aiChatRequestRef.current;
     if (!requestId) return;
     setAiChat((current) => ({ ...current, stopping: true }));
-    if (preparingRef.current) {
-      preparingRef.current.abort();
-      return;
-    }
     try {
       await invoke("stop_ai_chat", { requestId });
     } catch (error) {
@@ -1517,12 +1457,10 @@ export default function App() {
   async function startAiChatSession(privateMode = false, preserveDraft = false) {
     if (!workspace || aiChatRequestRef.current) return;
 
-    const previousSessionId = aiChat.sessionId;
     const seq = ++aiChatOpenSeqRef.current;
     setAiChat((current) => ({
       ...createOpeningAiChatState(isMobile, current.apiKey, current.model),
       isPrivate: privateMode,
-      sessions: current.sessions,
       draft: preserveDraft ? current.draft : "",
     }));
     try {
@@ -1536,12 +1474,8 @@ export default function App() {
       setAiChat((current) => ({
         ...applyOpenedAiChatSession(openedSession, isMobile, current.apiKey, current.model),
         isOpen: current.isOpen,
-        sessions: current.sessions,
         draft: preserveDraft ? current.draft : "",
       }));
-      if (!privateMode && previousSessionId) {
-        void refreshAiChatSessions();
-      }
     } catch (error) {
       if (seq !== aiChatOpenSeqRef.current) {
         return;
@@ -1587,7 +1521,6 @@ export default function App() {
         ...applyLoadedAiChatSession(session, current, isMobile, current.apiKey, current.model),
         isOpen: current.isOpen,
       }));
-      void refreshAiChatSessions();
     } catch (error) {
       if (seq !== aiChatOpenSeqRef.current) {
         return;
@@ -1608,18 +1541,16 @@ export default function App() {
     if (isDeletingActiveSession) {
       aiChatOpenSeqRef.current += 1;
     }
-
+    const seq = aiChatOpenSeqRef.current;
     try {
       await invoke("delete_ai_chat_session", { sessionId });
-      await refreshAiChatSessions();
+      if (seq !== aiChatOpenSeqRef.current) return;
+      invalidateAiChatHistory();
       if (isDeletingActiveSession) {
-        setAiChat((current) => ({
-          ...createClosedAiChatState(current.apiKey, current.model),
-          sessions: current.sessions.filter((session) => session.session_id !== sessionId),
-        }));
         await startAiChatSession(false);
       }
     } catch (error) {
+      if (seq !== aiChatOpenSeqRef.current) return;
       setAiChat((current) => ({
         ...current,
         error: formatError(normalizeError(error)),
@@ -1658,13 +1589,9 @@ export default function App() {
     if (!aiChatModel) return;
     const requestId = crypto.randomUUID();
     const requestSeq = aiChatOpenSeqRef.current;
-    const view = aiChatView(selection, noteEditorRef.current, todayDateName());
+    const view = aiChatView(workspace.root_path, todayDateName(), !retry && aiChat.webSearch);
     aiChatRequestRef.current = requestId;
-    const preparing = new AbortController();
-    preparingRef.current = preparing;
-    // Local preparation can be stopped immediately. Once handed off to Tauri,
-    // wait for the request registration event before enabling Stop again.
-    setAiChat((current) => ({ ...beginAiChatResponse(current, latestUserMessage, requestId, retry), requestReady: true }));
+    setAiChat((current) => beginAiChatResponse(current, latestUserMessage, requestId, retry));
     let unlisten;
     let unlistenRetrieval;
     let deltaBuffer = "";
@@ -1696,22 +1623,10 @@ export default function App() {
         setAiChat((current) => applyAiChatRetrieval(current, payload));
       });
       if (requestSeq !== aiChatOpenSeqRef.current) return;
-      const local = await searchRef.current?.query(latestUserMessage, preparing.signal);
-      if (requestSeq !== aiChatOpenSeqRef.current) return;
-      if (preparing.signal.aborted) {
-        setAiChat((state) => state.requestId !== requestId ? state : {
-          ...state, messages: state.messages.slice(0, state.retryFromIndex),
-          draft: state.draft || latestUserMessage, sending: false, stopping: false,
-          requestId: "", retrieval: null, retryMessage: "", retryFromIndex: null, responseStatus: "Response stopped",
-        });
-        return;
-      }
-      preparingRef.current = null;
-      setAiChat((current) => current.requestId === requestId ? { ...current, requestReady: false } : current);
       const response = await invoke("ai_chat", {
         requestId,
         sessionId: aiChat.sessionId,
-        view: { ...view, ...local, root: workspace.root_path.replaceAll("\\", "/") },
+        view,
         latestUserMessage,
         apiKey,
         model: aiChatModel,
@@ -1739,7 +1654,7 @@ export default function App() {
           error: "",
         };
       });
-      if (!aiChat.isPrivate && requestSeq === aiChatOpenSeqRef.current) void refreshAiChatSessions();
+      if (!aiChat.isPrivate && requestSeq === aiChatOpenSeqRef.current) invalidateAiChatHistory();
     } catch (error) {
       flushDeltas();
       setAiChat((current) => {
@@ -1758,7 +1673,6 @@ export default function App() {
       clearTimeout(flushTimer);
       unlistenRetrieval?.();
       unlisten?.();
-      if (preparingRef.current === preparing) preparingRef.current = null;
       if (aiChatRequestRef.current === requestId) aiChatRequestRef.current = "";
     }
   }
@@ -4131,8 +4045,7 @@ export default function App() {
     }
   }, [mode, pages, streamSelection]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Chat transcripts belong to the open workspace. Load them at startup and clear any
-  // transcript state retained from the previously open workspace.
+  // Chat transcripts belong to the open workspace. History loads on demand.
   useEffect(() => {
     if (mode !== "workspace" || !workspace) {
       return;
@@ -4142,7 +4055,6 @@ export default function App() {
     aiChatOpenSeqRef.current += 1;
     setSourceTarget(null);
     setAiChat((current) => createClosedAiChatState(current.apiKey, current.model));
-    void refreshAiChatSessions();
   }, [mode, workspace?.root_path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load the selected page and keep its result scoped to the current navigation.
@@ -4824,9 +4736,10 @@ export default function App() {
               )}
               {isMobile || aiChat.isOpen ? (
                 <AiChatPanel
-                  searchStatus={searchStatus}
+                  webSearch={aiChat.webSearch}
+                  onToggleWeb={() => setAiChat((current) => ({ ...current, webSearch: !current.webSearch }))}
+                  searchNotice={aiChat.searchNotice}
                   retrieval={aiChat.retrieval}
-                  memoryUpdateFailed={!aiChat.isPrivate && failedMemoryUpdates.has(aiChat.sessionId)}
                   workspaceRoot={workspaceRoot}
                   key={workspace.root_path}
                   isOpen={aiChat.isOpen}
@@ -4841,7 +4754,6 @@ export default function App() {
                   onStop={() => void handleStopAiChat()}
                   onRetry={() => void handleSubmitAiChat(null, true)}
                   isPrivate={aiChat.isPrivate}
-                  sessions={aiChat.sessions}
                   activeSessionId={aiChat.sessionId}
                   previewSummary={aiChat.previewSummary}
                   truncated={aiChat.truncated}
@@ -4860,8 +4772,8 @@ export default function App() {
                   canSplit={canSplitAi}
                   split={aiSplit}
                   onToggleSplit={() => setAiSplitRequested(!aiSplit)}
-                  historyState={aiHistoryState}
-                  onRefreshHistory={() => void refreshAiChatSessions()}
+                  historyRevision={aiHistoryRevision}
+                  onRefreshHistory={invalidateAiChatHistory}
                   onRefreshModels={() => setAiModelRefresh((count) => count + 1)}
                   onOpenSource={handleOpenAiSource}
                   onOpenNote={(pageId) => {

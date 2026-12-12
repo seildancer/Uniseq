@@ -6,6 +6,5 @@ export function useWorkspaceRoot() {
   return useContext(WorkspaceContext);
 }
 
-// Shared by Page and Stream editors. The cursor stays in a ref so that moving
-// it never causes a workspace re-render.
+// Used only when navigating from an answer to its cited source.
 export const NoteNavigationContext = createContext(null);

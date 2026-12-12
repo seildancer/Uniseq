@@ -81,7 +81,6 @@ fn chat() -> PersistedAiChatSession {
         truncated: false,
         messages: vec![message("Initial question")],
         user_turn_count: 1,
-        last_memory_checkpoint_message_index: 0,
         status: AiChatSessionStatus::Active,
     }
 }
@@ -93,6 +92,16 @@ fn message(content: &str) -> AiChatMessageDto {
         references: None,
         sources: vec![],
     }
+}
+
+fn capture_first_message(session: &mut PersistedAiChatSession, kind: &str) {
+    let selection = serde_json::from_value(serde_json::json!({
+        "quote": session.messages[0].content,
+        "kind": kind,
+    }))
+    .unwrap();
+    crate::ai_memory::capture(session, 0, selection);
+    assert_eq!(session.memories.len(), 1);
 }
 
 #[test]
@@ -124,7 +133,9 @@ fn ai_history_and_memory_round_trip_then_conflict_and_delete() {
     crate::write_workspace_file(&a, "work/2026_05_18.md", "- 결정 [[Design]]");
     crate::write_workspace_file(&a, "work/2026_06_11.md", "- implemented [[Design]]");
     let workspace = uniseq_backend::WorkspaceSession::open(&a).unwrap();
-    let result = ai_context::search(&workspace.search_reader(), "결정", Default::default(), None);
+    let result = workspace
+        .search_reader()
+        .retrieve_notes(uniseq_backend::NoteQuery::keywords("결정"));
     let mut sources = ai_context::prepare(result, 2000).sources;
     ai_context::mark_citations("Decided [1]", &mut sources);
     first.messages.push(AiChatMessageDto {
@@ -148,17 +159,20 @@ fn ai_history_and_memory_round_trip_then_conflict_and_delete() {
     );
     let mut next = read_ai_chat_session(&b, "chat").unwrap();
     assert_eq!(next, first);
+    assert_eq!(
+        list_ai_chat_session_summaries(&a).unwrap()[0].updated_at,
+        "2"
+    );
     assert_eq!(read_ai_chat_memory(&b).unwrap(), "First memory");
-    let anchor = ai_context::previous_anchor(&next.messages, "그 결정 이후엔?");
+    let anchor = ai_context::previous_anchor(&next.messages, "그 결정 이후엔?", 0);
     let reader = uniseq_backend::WorkspaceSession::open(&b)
         .unwrap()
         .search_reader();
-    let follow = ai_context::search(
-        &reader,
-        "그 결정 이후엔?",
-        Default::default(),
-        anchor.as_ref(),
-    );
+    let follow = reader.retrieve_notes(uniseq_backend::NoteQuery {
+        anchor: anchor.as_ref(),
+        follow_up: Some(uniseq_backend::FollowUp::After),
+        ..Default::default()
+    });
     assert_eq!(follow.notes.len(), 1);
     assert!(follow.notes[0].text.contains("implemented"));
     next.messages.push(message("그 결정 이후엔?"));
@@ -169,6 +183,10 @@ fn ai_history_and_memory_round_trip_then_conflict_and_delete() {
     assert_eq!(sync(&b).pushed, 2);
     assert_eq!(sync(&a).pulled, 2);
     assert_eq!(read_ai_chat_session(&a, "chat").unwrap(), next);
+    assert_eq!(
+        list_ai_chat_session_summaries(&a).unwrap()[0].updated_at,
+        "0"
+    );
     assert_eq!(read_ai_chat_memory(&a).unwrap(), "Second memory");
 
     let mut local = next.clone();
@@ -196,7 +214,7 @@ fn ai_history_and_memory_round_trip_then_conflict_and_delete() {
 }
 
 #[test]
-fn unseen_memory_corrections_do_not_compete_on_device_timestamps() {
+fn offline_preferences_stay_in_conflict_regardless_of_device_clocks() {
     let a = unique_temp_dir("ai-memory-a");
     let b = unique_temp_dir("ai-memory-b");
     let remote = TestRemote::default();
@@ -217,31 +235,29 @@ fn unseen_memory_corrections_do_not_compete_on_device_timestamps() {
         snapshot.session_id = id.into();
         snapshot.updated_at = date.into();
         snapshot.messages[0] = message(statement);
+        capture_first_message(&mut snapshot, "language");
         write_ai_chat_session(root, &snapshot).unwrap();
-        let response = serde_json::json!({"selections":[{
-            "index":0,"quote":statement,"response_style":true,
-            "dimension":"language","subject":"","replaces":false
-        }]})
-        .to_string();
-        crate::ai_memory::capture(root, &snapshot, &response).unwrap();
     };
-    let recall = |root: &Path| crate::ai_memory::prompt(root, "", Default::default()).unwrap();
+    let recall = |root: &Path| crate::ai_memory::recall(root, "", Default::default()).unwrap();
     save(&a, "original", "200", "Reply in German.");
     sync(&a);
     sync(&b);
     assert!(recall(&b).contains("German"));
     save(&a, "offline-a", "300", "Reply in French.");
     save(&b, "offline-b", "100", "Reply in Korean.");
-    assert!(!recall(&b).contains("German"));
+    assert!(recall(&b).is_empty());
     sync(&a);
     sync(&b);
     sync(&a);
     assert!(recall(&a).is_empty() && recall(&b).is_empty());
-    save(&b, "resolution", "110", "Reply in English.");
+    // Conflicting global preferences are excluded until the owner removes
+    // competing statements. Neither device's clock silently decides which wins.
+    delete_ai_chat_session_file(&b, "original").unwrap();
+    delete_ai_chat_session_file(&b, "offline-a").unwrap();
     sync(&b);
     sync(&a);
     assert_eq!(recall(&a), recall(&b));
-    assert!(recall(&a).contains("English"));
+    assert!(recall(&a).contains("Korean"));
     assert_eq!(recall(&a).matches("Reply in").count(), 1);
     fs::remove_dir_all(a).unwrap();
     fs::remove_dir_all(b).unwrap();
@@ -258,7 +274,7 @@ fn streamed_response_never_clobbers_new_messages_or_deletion() {
     write_ai_chat_memory(&root, "memory").unwrap();
     let latest = read_ai_chat_session(&root, "chat").unwrap();
     assert_eq!(latest.messages, next.messages);
-    assert_eq!(latest.last_memory_checkpoint_message_index, 0);
+    assert!(latest.memories.is_empty());
     assert_eq!(read_ai_chat_memory(&root).unwrap(), "memory");
     delete_ai_chat_session_file(&root, "chat").unwrap();
     assert!(check_ai_session_before_append(&root, &mut snapshot, false).is_err());
@@ -287,16 +303,11 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
         );
         write_sync_config(root, &config).unwrap();
     }
-    crate::write_workspace_file(&a, "uniseq/ai/.cache/e5.sqlite", "PRIVATE_INDEX");
+    crate::write_workspace_file(&a, "uniseq/ai/.cache/embeddings.sqlite", "PRIVATE_INDEX");
     let mut first = chat();
     first.messages[0] = message("I prefer bullet points");
+    capture_first_message(&mut first, "format");
     write_ai_chat_session(&a, &first).unwrap();
-    crate::ai_memory::capture(
-        &a,
-        &first,
-        r#"{"selections":[{"index":0,"quote":"I prefer bullet points","response_style":true}]}"#,
-    )
-    .unwrap();
     sync(&a);
     assert!(
         !remote
@@ -308,7 +319,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     );
     sync(&b);
     assert!(
-        crate::ai_memory::prompt(&b, "", Default::default())
+        crate::ai_memory::recall(&b, "", Default::default())
             .unwrap()
             .contains("bullet points")
     );
@@ -335,7 +346,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
             right.messages
         );
         assert_eq!(
-            crate::ai_memory::prompt(root, "", Default::default())
+            crate::ai_memory::recall(root, "", Default::default())
                 .unwrap()
                 .matches("bullet points")
                 .count(),

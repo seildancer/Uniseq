@@ -29,7 +29,10 @@ pub use read::{
     WorkspaceReadApi,
 };
 pub use retrieval::explore::{Exploration, ExploreMode};
-pub use retrieval::{rank_statements, NoteEvidence, NoteLocator, NoteQuery, NoteSearch, NoteVectors, SemanticQuery, TopicCounts};
+pub use retrieval::{
+    FollowUp, NoteEvidence, NoteLocator, NoteQuery, NoteSearch, NoteVectors, Period, SearchMode,
+    SemanticQuery, TopicCounts, rank_statements,
+};
 pub use search::{SearchMatchField, SearchOptions, SearchResponse, SearchResult, SearchScope};
 pub use session::{
     WatcherFallbackReason, WatcherMode, WorkspaceEvent, WorkspaceSearch, WorkspaceSession,

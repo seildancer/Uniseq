@@ -15,7 +15,6 @@ path = "src/lib.rs"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 notify = "8.2.0"
-regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 
 [dev-dependencies]

@@ -1,7 +1,7 @@
 //! Context selection after retrieval. Direct links are strong evidence of
 //! relevance. A shared project ancestor is only a reason to look for more
 //! evidence; by itself it cannot pull in unrelated conversations.
-use super::{MAX_NOTES, NaiveDate, Note, PageId, Query, in_period, query, ranking};
+use super::{MAX_NOTES, NaiveDate, Note, NoteQuery, PageId, SearchMode, query, ranking};
 use std::collections::{BTreeSet, VecDeque};
 
 type Hit = (usize, &'static str);
@@ -33,28 +33,9 @@ fn prose(note: &Note) -> String {
     body.to_lowercase()
 }
 
-fn milestone(body: &str) -> bool {
-    [
-        "결정",
-        "전환",
-        "변경",
-        "폐기",
-        "출시",
-        "배포",
-        "구현",
-        "decided",
-        "decision",
-        "changed",
-        "replaced",
-        "shipped",
-        "implemented",
-    ]
-    .iter()
-    .any(|word| body.contains(word))
-}
-
-fn focus_terms(topics: &BTreeSet<PageId>, query: &Query) -> Vec<String> {
+fn focus_terms(topics: &BTreeSet<PageId>, query: &NoteQuery) -> Vec<String> {
     let mut terms = query.terms.clone();
+    terms.extend_from_slice(&query.alternatives);
     for id in topics {
         terms.extend(query::terms(&id.leaf_name().as_str().to_lowercase()));
     }
@@ -64,10 +45,10 @@ fn focus_terms(topics: &BTreeSet<PageId>, query: &Query) -> Vec<String> {
         .flat_map(|id| id.segments().iter().rev().skip(1))
         .flat_map(|s| query::terms(&s.as_str().to_lowercase()))
         .collect();
-    terms.retain(|w| !ancestors.contains(w) && !milestone(w));
+    terms.retain(|w| !ancestors.contains(w));
     terms.sort_unstable();
     terms.dedup();
-    ranking::search_terms(&terms)
+    terms
 }
 
 /// The incoming anchor is either an ordinary seed or a revalidated citation.
@@ -76,8 +57,7 @@ pub(super) fn neighbours(
     notes: &[Note],
     anchor: &Note,
     topics: &BTreeSet<PageId>,
-    query: &Query,
-    period: Option<(NaiveDate, NaiveDate)>,
+    query: &NoteQuery,
 ) -> Vec<Hit> {
     if topics.is_empty() {
         return vec![];
@@ -85,7 +65,7 @@ pub(super) fn neighbours(
     let follow = query.follow_up.is_some();
     let terms = focus_terms(topics, query);
     let mut supporting = query::terms(&prose(anchor));
-    supporting.retain(|s| !milestone(s));
+
     supporting.sort_unstable();
     supporting.dedup();
     let mut dated = Vec::new();
@@ -94,10 +74,8 @@ pub(super) fn neighbours(
     let mut same_day = Vec::new();
     for (i, n) in notes.iter().enumerate() {
         let same = anchor.date.is_some() && anchor.date == n.date;
-        let background = follow && same && !in_period(n, period) && query.allow_same_day_context;
-        if (!background && !in_period(n, period))
-            || std::ptr::eq(n, anchor) && (!follow || background)
-        {
+        let background = follow && same && query.follow_up != Some(super::FollowUp::Related);
+        if (n.page == anchor.page && n.span == anchor.span) && (!follow || background) {
             continue;
         }
         let exact = topics.iter().any(|t| n.topics.contains(t));
@@ -148,7 +126,7 @@ pub(super) fn neighbours(
         // One query or leaf-topic match suffices. If the only overlap is
         // with the seed's prose, require two independent terms.
         if !(overlap > 0
-            || same && (direct || parent) && milestone(&body)
+            || same && direct && parent
             || supporting
                 .iter()
                 .filter(|w| ranking::matches(&body, w))
@@ -182,7 +160,7 @@ pub(super) fn neighbours(
         }
     };
     let mut add_date = |&(_, i, reason): &(NaiveDate, usize, &'static str)| add((i, reason));
-    if query.timeline || follow || anchor.date.is_none() {
+    if query.mode == SearchMode::Timeline || follow || anchor.date.is_none() {
         if let Some(first) = dated.first() {
             add_date(first);
         }
@@ -210,28 +188,10 @@ pub(super) fn neighbours(
     for &(_, _, i) in context.iter().take(6) {
         add((i, "related context"));
     }
-    if query.timeline || follow {
-        for &(_, i, reason) in dated
-            .iter()
-            .filter(|(_, i, _)| milestone(&notes[*i].text.to_lowercase()))
-            .take(6)
-        {
-            add((i, reason));
-        }
-    }
-    // In a focused dated query retain terse status stubs at the nearest
-    // dates only. Page-wide, follow-up and timeline searches include them all.
-    if anchor.date.is_some() && !query.timeline && !follow {
-        dated.retain(|(day, i, _)| {
-            Some(*day) == anchor.date || {
-                let body = prose(&notes[*i]);
-                body.split_whitespace()
-                    .filter(|w| w.chars().any(char::is_alphanumeric))
-                    .nth(1)
-                    .is_some()
-                    || milestone(&body)
-            }
-        });
+    // A specific fact rarely needs every other note with the same tag.
+    // Keep the nearest dates and Page context; wider exploration is available as a tool.
+    if query.mode == SearchMode::Lookup && !follow {
+        return selected;
     }
     // A seed's final quota depends on the other seeds. Bisecting in
     // breadth-first order gives every prefix coverage of the whole range.
@@ -255,7 +215,7 @@ pub(super) fn neighbours(
     selected
 }
 
-pub(super) fn expand(notes: &[Note], seeds: &[usize], query: &Query) -> Vec<Hit> {
+pub(super) fn expand(notes: &[Note], seeds: &[usize], query: &NoteQuery) -> Vec<Hit> {
     let mut selected = Vec::new();
     let mut seen = BTreeSet::new();
     let mut queues = Vec::new();
@@ -270,20 +230,11 @@ pub(super) fn expand(notes: &[Note], seeds: &[usize], query: &Query) -> Vec<Hit>
         ));
         seen.insert(i);
         let anchor = &notes[i];
-        queues.push(
-            neighbours(
-                notes,
-                anchor,
-                &ranking::thread_topics(anchor),
-                query,
-                query.period,
-            )
-            .into_iter(),
-        );
+        queues.push(neighbours(notes, anchor, &ranking::thread_topics(anchor), query).into_iter());
     }
     // One unique neighbour per seed per round. Keep a single overflow
     // witness so the caller can tell the model that coverage is partial.
-    while selected.len() <= MAX_NOTES {
+    while selected.len() <= query.limit() {
         let previous = selected.len();
         for queue in &mut queues {
             if let Some(hit) = queue.find(|(i, _)| seen.insert(*i)) {

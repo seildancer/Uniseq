@@ -60,6 +60,8 @@
 }
 .ai-composer {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
   gap: 12px;
   margin: 0 16px 16px;
   padding: 14px;
@@ -110,7 +112,7 @@
   background: var(--bg);
   color: var(--ink);
 }
-.ai-private-toggle {
+.ai-option-toggle {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -122,17 +124,28 @@
   color: var(--muted);
   font-size: 0.73rem;
 }
-.ai-private-toggle svg {
+.ai-option-toggle svg {
   width: 13px;
   height: 13px;
 }
-.ai-private-toggle:hover {
+.ai-option-toggle:hover {
   background: var(--hover);
 }
-.ai-private-toggle[aria-pressed="true"] {
+.ai-option-toggle[aria-pressed="true"] {
   border-color: var(--line);
   background: var(--bg);
   color: var(--ink);
+}
+.ai-web-toggle[aria-pressed="true"] {
+  color: var(--accent);
+}
+@container (max-width: 330px) {
+  .ai-web-toggle {
+    justify-content: center;
+  }
+  .ai-web-toggle span {
+    display: none;
+  }
 }
 .ai-send {
   display: inline-flex;
@@ -156,6 +169,17 @@
 }
 .ai-send:disabled {
   opacity: 0.4;
+}
+@container (max-width: 304px) {
+  .ai-composer > .ai-composer-controls {
+    flex-wrap: nowrap;
+  }
+  .ai-composer-controls .ai-send {
+    min-width: 44px;
+  }
+  .ai-send span {
+    display: none;
+  }
 }
 
 .ai-transcript {
@@ -318,14 +342,31 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  place-items: center;
+  justify-items: center;
+  align-content: safe center;
   padding: 20px 28px 32px;
   overflow-y: auto;
 }
 .ai-key-setup,
-.ai-key-saved {
+.ai-key-saved,
+.ai-embedding-setting {
   width: min(21rem, 100%);
   text-align: center;
+}
+.ai-embedding-setting {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.ai-embedding-setting h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+.ai-embedding-setting h3 span {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 0.76rem;
 }
 .ai-connection-mark {
   display: inline-flex;
@@ -914,7 +955,7 @@
   .ai-chat-dialog .ai-icon-button,
   .ai-chat-dialog .ai-menu summary,
   .ai-send,
-  .ai-private-toggle,
+  .ai-option-toggle,
   .ai-save-action {
     min-width: 44px;
     min-height: 44px;

@@ -1931,6 +1931,9 @@ pub fn resolve_conflict(
         }
     }
 
+    if let Some(id) = ai_session_id(path) {
+        super::ai_memory::invalidate(root, id);
+    }
     state.last_synced_at = Some(now);
     state.last_error = None;
     write_sync_state(root, &state)?;
@@ -2278,6 +2281,9 @@ fn apply_remote_file(
         session
             .reconcile_workspace_file(relative)
             .map_err(|error| SyncError::new(error.to_string()))?;
+    }
+    if let Some(id) = ai_session_id(path) {
+        super::ai_memory::invalidate(root, id);
     }
     if let Some(app) = app
         && path.starts_with("uniseq/ai/")

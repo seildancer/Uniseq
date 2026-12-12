@@ -21,10 +21,10 @@ def measure(package, test, labels, runs):
     samples = {label: [] for label in labels}
     for _ in range(runs):
         run = subprocess.run(
-            ["cargo", "test", "--locked", "--quiet", "-p", package, test,
+            ["cargo", "test", "--locked", "--quiet", "-p", package, "--lib", test,
              "--", "--include-ignored", "--nocapture"],
             cwd=Path(__file__).resolve().parents[1],
-            check=True, stdout=subprocess.PIPE, text=True,
+            check=True, stdout=subprocess.PIPE, encoding="utf-8",
         )
         for label in labels:
             match = re.search(re.escape(label) + r"([\d.]+)(ms|s|µs|ns)", run.stdout)

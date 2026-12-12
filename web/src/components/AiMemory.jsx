@@ -79,7 +79,7 @@ export default function AiMemory({ root }) {
           <p>Forget this memory on synced devices? {row && "The chat and any separate copies will stay in history."}</p>
         ) : (
           <>
-            {row && <small>Edits become separate contextual memories. Add [[Project/Topic]] to limit recall to that Page or its descendants.</small>}
+            {row && <small>Add [[Project/Topic]] to limit this statement to that page and its descendants. Editing replaces the original page restrictions.</small>}
             <textarea
               autoFocus
               aria-label="Memory text"
@@ -104,11 +104,11 @@ export default function AiMemory({ root }) {
   }
 
   function entry(row) {
-    const scope = row.status === "incomplete" ? "Partial quote · edit to enable" : row.scope === null ? "Invalid link · excluded" : row.scope?.length
-      ? row.scope.join(" + ") : row.memory.response_style ? "Response style" : "Keyword match";
+    const scope = row.scope === null ? "Invalid link · excluded" : row.scope.length
+      ? row.scope.join(" + ") : row.memory.kind === "context" ? "Keyword match" : `Response ${row.memory.kind}`;
     return (
       <article key={row.session_id + "/" + row.memory.index}>
-        <small>{scope}{row.status === "previous" ? " · Replaced" : row.status === "repeated" ? " · Duplicate" : ""}</small>
+        <small>{scope}{row.status === "repeated" ? " · Duplicate" : ""}</small>
         <p>{row.memory.text}</p>
         <details>
           <summary>{row.title} · {new Date(Number(row.memory.recorded_at) * 1000).toLocaleDateString()}{row.memory.edited && " · Edited"}</summary>
@@ -121,7 +121,7 @@ export default function AiMemory({ root }) {
 
   const rows = data?.entries ?? [];
   const conflicts = rows.filter((row) => row.status === "conflict");
-  const history = rows.filter((row) => row.status === "previous" || row.status === "repeated");
+  const duplicates = rows.filter((row) => row.status === "repeated");
 
   return (
     <div className="ai-history ai-memory">
@@ -141,24 +141,24 @@ export default function AiMemory({ root }) {
         <>
           {!!conflicts.length && (
             <>
-              <h2>Conflicting statements</h2>
-              <small>These are excluded until you forget competing statements or record a clear replacement.</small>
+              <h2>Preferences to review</h2>
+              <small>There are multiple instructions for the same response setting. Chats skip this setting until you edit or forget the competing instructions.</small>
               {conflicts.map(entry)}
             </>
           )}
           <h2>From conversations</h2>
-          <small>Each question can use up to 3 style preferences, 4 linked statements and 4 keyword matches. Deleting a chat removes its memories and can make older statements in other chats eligible again.</small>
+          <small>Each question can use up to four response preferences, four page matches and four keyword matches. Decisions stay with their source chat until you edit or forget them or delete the chat.</small>
           {!rows.length && <p>No saved statements yet.</p>}
-          {rows.filter((row) => row.status === "active" || row.status === "incomplete").map(entry)}
-          {!!history.length && (
+          {rows.filter((row) => row.status === "active").map(entry)}
+          {!!duplicates.length && (
             <details>
-              <summary>Replaced and repeated statements ({history.length})</summary>
-              <small>Kept with their sources and skipped during recall.</small>
-              {history.map(entry)}
+              <summary>Duplicate statements ({duplicates.length})</summary>
+              <small>Chats use one copy. To forget a statement everywhere, remove all copies.</small>
+              {duplicates.map(entry)}
             </details>
           )}
           <h2>Pinned workspace note</h2>
-          <small>Optional. Regular chats always include the first 6,000 characters of memory.md. This file can also contain memories from older versions.</small>
+          <small>Regular chats always include the first 6,000 characters of this note. Edit it here or in uniseq/ai/memory.md. AI never changes this note.</small>
           {data.manual && <p>{data.manual}</p>}
           {controls(null, data.manual)}
         </>

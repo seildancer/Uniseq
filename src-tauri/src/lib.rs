@@ -40,7 +40,6 @@ const SYNC_PROGRESS_EVENT: &str = "sync-progress";
 const DEFAULT_WORKSPACE_FOLDER_NAME: &str = "default_workspace";
 const AI_EXCERPT_CHARS: usize = 72_000;
 const AI_HISTORY_CHARS: usize = 16_000;
-const AI_MEMORY_MODEL: &str = "gpt-6-luna";
 const AI_RECENT_MESSAGE_WINDOW: usize = 20;
 
 #[derive(Default)]
@@ -52,8 +51,6 @@ struct AppState {
     sync_editors: Mutex<sync_editor::SyncEditors>,
     ai_requests: Mutex<BTreeMap<String, tokio::sync::watch::Sender<bool>>>,
     ai_history_lock: Arc<Mutex<()>>,
-    ai_index: Arc<Mutex<ai_index::Index>>,
-    ai_memory_lock: Arc<Mutex<()>>,
     diary_password_lock: Arc<Mutex<()>>,
 }
 
@@ -346,7 +343,6 @@ struct PersistedAiChatSession {
     truncated: bool,
     messages: Vec<AiChatMessageDto>,
     user_turn_count: usize,
-    last_memory_checkpoint_message_index: usize,
     status: AiChatSessionStatus,
 }
 
@@ -360,7 +356,6 @@ struct AiChatSessionDto {
     truncated: bool,
     messages: Vec<AiChatMessageDto>,
     user_turn_count: usize,
-    last_memory_checkpoint_message_index: usize,
     status: AiChatSessionStatus,
     is_private: bool,
 }
@@ -395,7 +390,6 @@ impl AiChatSessionDto {
             truncated: value.truncated,
             messages: value.messages,
             user_turn_count: value.user_turn_count,
-            last_memory_checkpoint_message_index: value.last_memory_checkpoint_message_index,
             status: value.status,
             is_private,
         }
@@ -460,6 +454,7 @@ impl WorkspaceController {
         session.start_watching_default();
         let watcher_status = WatcherStatusDto::from_session(&session);
         self.session = Some(session);
+        ai_memory::clear_cache();
         self.active_ai_chat_session = None;
         Ok(WorkspaceOpenDto {
             root_path: root_path.to_string_lossy().to_string(),
@@ -511,6 +506,7 @@ impl WorkspaceController {
 
     fn close_workspace(&mut self) -> bool {
         self.stop_sync_loop();
+        ai_memory::clear_cache();
         self.active_ai_chat_session = None;
         self.session.take().is_some()
     }
@@ -538,7 +534,6 @@ impl WorkspaceController {
                 truncated: false,
                 messages: Vec::new(),
                 user_turn_count: 0,
-                last_memory_checkpoint_message_index: 0,
                 status: AiChatSessionStatus::Active,
             };
             self.active_ai_chat_session = Some(ActiveAiChatSession::Private {
@@ -2534,7 +2529,6 @@ async fn run_ai_chat(
                 truncated: false,
                 messages: Vec::new(),
                 user_turn_count: 0,
-                last_memory_checkpoint_message_index: 0,
                 status: AiChatSessionStatus::Active,
             };
             controller.active_ai_chat_session = Some(if private_mode {
@@ -2587,35 +2581,108 @@ async fn run_ai_chat(
             }
         }
     };
-    let (reader, mut prepared) = {
-        let reader = {
-            let controller = state.controller.lock().unwrap();
-            let workspace = controller.session()?;
-            if workspace.workspace_root() != workspace_root {
-                return Err(ErrorDto::ai_chat_session_missing());
-            }
-            workspace.search_reader()
-        };
-        let query = latest_user_message.clone();
-        let anchor = ai_context::previous_anchor(&session.messages, &query);
-        let index = state.ai_index.clone();
-        let search_root = workspace_root.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let index = index.lock().unwrap();
-            let result = ai_context::search_with_vectors(
-                &reader,
-                &query,
-                view,
-                anchor.as_ref(),
-                index.for_mode(&search_root, session_is_private),
+    let prior_messages = recent_ai_chat_messages(&session.messages);
+    let progress = |round, mode: &str, added, total| {
+        let active = state
+            .controller
+            .lock()
+            .unwrap()
+            .session()
+            .is_ok_and(|w| w.workspace_root() == workspace_root);
+        if active {
+            let _ = app.emit(
+                "ai-chat-retrieval",
+                ai_tools::Progress {
+                    request_id,
+                    round,
+                    mode,
+                    added,
+                    total,
+                },
             );
-            (reader, ai_context::prepare(result, AI_EXCERPT_CHARS))
-        })
-        .await
-        .map_err(|_| ErrorDto::ai_chat_request("Note search failed"))?
+        }
+        active
     };
-    let (memory, versions) = if session_is_private {
-        (String::new(), Default::default())
+    if !progress(0, "planning", 0, 0) {
+        return Err(ErrorDto::no_workspace_open());
+    }
+    let mut stop = cancelled.clone();
+    let plan = tokio::select! {
+        biased;
+        _ = stop.wait_for(|stopped| *stopped) => None,
+        plan = ai::plan::create(
+            &api_key, &model, view.today(), &prior_messages, &session.messages,
+            &latest_user_message, !session_is_private,
+        ) => plan,
+    };
+    let fallback = plan.is_none();
+    let plan = plan.unwrap_or_else(|| {
+        if !*cancelled.borrow() {
+            progress(0, "plan_unavailable", 0, 0);
+        }
+        ai::plan::Plan {
+            query: uniseq_backend::NoteQuery::keywords(&latest_user_message),
+            anchor: None,
+            memory: None,
+        }
+    });
+    let selection = plan.memory;
+    use uniseq_backend::SearchMode;
+    let use_vectors = !session_is_private
+        && !*cancelled.borrow()
+        && matches!(
+            plan.query.mode,
+            SearchMode::Lookup | SearchMode::Explore | SearchMode::Timeline
+        )
+        && ai_index::enabled(&workspace_root, &api_key);
+    let (reader, embed_reader) = {
+        let controller = state.controller.lock().unwrap();
+        let workspace = controller.session()?;
+        if workspace.workspace_root() != workspace_root {
+            return Err(ErrorDto::ai_chat_session_missing());
+        }
+        (
+            workspace.search_reader(),
+            use_vectors.then(|| workspace.search_reader()),
+        )
+    };
+    let embedding = if let Some(reader) = embed_reader {
+        let embedding = ai_index::embed(
+            reader,
+            workspace_root.clone(),
+            &api_key,
+            &latest_user_message,
+            cancelled.clone(),
+            |done, total| {
+                progress(0, "indexing", done, total);
+            },
+        )
+        .await;
+        if embedding.is_none() && !*cancelled.borrow() {
+            progress(0, "embedding_unavailable", 0, 0);
+        }
+        embedding
+    } else {
+        None
+    };
+    let skip_memory =
+        session_is_private || *cancelled.borrow() || matches!(plan.query.mode, SearchMode::Clarify);
+    let (reader, mut prepared) = tauri::async_runtime::spawn_blocking(move || {
+        let mut query = plan.query;
+        query.anchor = plan.anchor.as_ref();
+        query.semantic = embedding.as_ref().map(|e| e.semantic());
+        let mut result = reader.retrieve_notes(query);
+        result.truncated |= embedding.is_some_and(|e| e.remaining > 0);
+        let mut prepared = ai_context::prepare(result, AI_EXCERPT_CHARS);
+        if fallback {
+            prepared.excerpts.push_str("\nOnly keyword retrieval was available. No verified date restrictions or counts. Do not claim complete coverage.\n");
+        }
+        (reader, prepared)
+    })
+    .await
+    .map_err(|_| ErrorDto::ai_chat_request("Note search failed"))?;
+    let memory = if skip_memory {
+        String::new()
     } else {
         let history = state.ai_history_lock.clone();
         let root = workspace_root.clone();
@@ -2629,12 +2696,12 @@ async fn run_ai_chat(
         .map_err(|_| ErrorDto::ai_chat_request("Cannot load workspace memory"))??
     };
     let mut turn = ai_tools::Turn::new(reader, prepared);
-    let prior_messages = recent_ai_chat_messages(&session.messages);
     let completion = ai::chat_completion_stream(
         ai::ChatRequest {
             history: &prior_messages,
             question: &latest_user_message,
             memory: &memory,
+            web_search: view.web_search,
             api_key: &api_key,
             model: &model,
         },
@@ -2649,21 +2716,7 @@ async fn run_ai_chat(
                 },
             );
         },
-        |round, mode, added, total| {
-            let active = state
-                .controller
-                .lock()
-                .unwrap()
-                .session()
-                .is_ok_and(|w| w.workspace_root() == workspace_root);
-            if active {
-                let _ = app.emit(
-                    "ai-chat-retrieval",
-                    ai_tools::Progress { request_id, round, mode, added, total },
-                );
-            }
-            active
-        },
+        progress,
     )
     .await
     .map_err(|error| match error {
@@ -2687,6 +2740,7 @@ async fn run_ai_chat(
         if session.messages.is_empty() {
             session.title = derive_ai_chat_title(&latest_user_message);
         }
+        let user_index = session.messages.len();
         session.messages.push(AiChatMessageDto {
             references: None,
             sources: Vec::new(),
@@ -2706,6 +2760,9 @@ async fn run_ai_chat(
         session.status = AiChatSessionStatus::Active;
         session.updated_at = unix_timestamp_string();
         if !session_is_private {
+            if !stopped && let Some(selection) = selection {
+                ai_memory::capture(&mut session, user_index, selection);
+            }
             write_ai_chat_session(&persist_root, &session)?;
         }
         Ok(session)
@@ -2730,39 +2787,11 @@ async fn run_ai_chat(
     }
     drop(controller);
 
-    if !session_is_private && !stopped {
-        let memory_lock = state.ai_memory_lock.clone();
-        let history_lock = state.ai_history_lock.clone();
-        let session_id = session.session_id.clone();
-        let pending = ai_memory::Pending::new(&session);
-        // Serialize memory rewrites, but never hold up the answer or overwrite newer turns.
-        tauri::async_runtime::spawn_blocking(move || {
-            let _memory = memory_lock.lock().unwrap();
-            let snapshot = {
-                let _history = history_lock.lock().unwrap();
-                read_ai_chat_session(&workspace_root, &session_id)
-            };
-            let Some(snapshot) = snapshot.ok().and_then(|s| pending.snapshot(s)) else {
-                return;
-            };
-            let result = ai_memory::update(&workspace_root, &snapshot, &api_key, &history_lock, versions);
-            if matches!(result, Ok(false)) {
-                return;
-            }
-            let state = app.state::<AppState>();
-            let controller = state.controller.lock().unwrap();
-            if controller
-                .session()
-                .is_ok_and(|s| s.workspace_root() == workspace_root)
-            {
-                let root = workspace_path_to_string(&workspace_root);
-                let _ = app.emit("ai-memory-status", (&root, &session_id, result.is_ok()));
-                if result.is_ok() {
-                    let _ = app.emit("ai-memory-changed", root);
-                    controller.notify_ai_write();
-                }
-            }
-        });
+    if same_workspace && !session_is_private {
+        let _ = app.emit(
+            "ai-memory-changed",
+            workspace_path_to_string(&workspace_root),
+        );
     }
     Ok(AiChatResponseDto {
         assistant_text,
@@ -3334,8 +3363,8 @@ pub fn run() {
             diary_password::confirm_diary_password,
             open_ai_chat_session,
             resolve_ai_source,
-            ai_index::ai_embedding_batch,
-            ai_index::release_ai_embeddings,
+            ai_index::get_ai_embedding_enabled,
+            ai_index::set_ai_embedding_enabled,
             ai_memory::workspace_memory,
             list_ai_chat_sessions,
             get_ai_chat_session,
@@ -3585,7 +3614,7 @@ fn read_ai_chat_session(
 }
 
 // Called under ai_history_lock after streaming. Sync or a deletion may have
-// changed the file while the model was running. Only changes to memory and its checkpoint merge.
+// changed the file while the model was running. Preserve any concurrent owner edits to memory.
 fn check_ai_session_before_append(
     root: &Path,
     session: &mut PersistedAiChatSession,
@@ -3599,9 +3628,6 @@ fn check_ai_session_before_append(
         let latest = read_ai_chat_session(root, &session.session_id)?;
         if latest.messages == session.messages && latest.created_at == session.created_at {
             session.memories = latest.memories;
-            session.last_memory_checkpoint_message_index = latest
-                .last_memory_checkpoint_message_index
-                .min(latest.messages.len());
             return Ok(());
         }
     }
@@ -3620,7 +3646,9 @@ fn write_ai_chat_session(
         message: format!("failed to serialize AI chat session: {error}"),
         path: Some(workspace_path_to_string(&path)),
     })?;
-    sync::write_file_atomically(&path, contents.as_bytes()).map_err(ErrorDto::from)
+    sync::write_file_atomically(&path, contents.as_bytes()).map_err(ErrorDto::from)?;
+    ai_memory::invalidate(workspace_root, &session.session_id);
+    Ok(())
 }
 
 fn delete_ai_chat_session_file(workspace_root: &Path, session_id: &str) -> CommandResult<()> {
@@ -3629,51 +3657,15 @@ fn delete_ai_chat_session_file(workspace_root: &Path, session_id: &str) -> Comma
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(ErrorDto::io(&path, &error)),
-    }
+    }?;
+    ai_memory::invalidate(workspace_root, session_id);
+    Ok(())
 }
 
 fn list_ai_chat_session_summaries(
     workspace_root: &Path,
 ) -> CommandResult<Vec<AiChatSessionSummaryDto>> {
-    let mut sessions = Vec::new();
-    visit_ai_sessions(workspace_root, |session| {
-        sessions.push(AiChatSessionSummaryDto::from(&session))
-    })?;
-    sessions.sort_by(|left, right| {
-        right
-            .updated_at
-            .cmp(&left.updated_at)
-            .then_with(|| right.session_id.cmp(&left.session_id))
-    });
-    Ok(sessions)
-}
-
-fn visit_ai_sessions(
-    workspace_root: &Path,
-    mut visit: impl FnMut(PersistedAiChatSession),
-) -> CommandResult<()> {
-    let sessions_dir = ai_chat_sessions_dir_path(workspace_root);
-    let entries = match fs::read_dir(&sessions_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(ErrorDto::io(&sessions_dir, &error)),
-    };
-    for entry in entries {
-        let entry = entry.map_err(|error| ErrorDto::io(&sessions_dir, &error))?;
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        // A stale or malformed file must not hide other conversations.
-        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        let Ok(session) = read_ai_chat_session(workspace_root, id) else {
-            continue;
-        };
-        visit(session);
-    }
-    Ok(())
+    ai_memory::summaries(workspace_root)
 }
 
 fn next_ai_chat_session_id() -> String {
@@ -3726,7 +3718,10 @@ fn recent_ai_chat_messages(messages: &[AiChatMessageDto]) -> Vec<ai::ChatMessage
         let mut content = message.content.clone();
         ai_context::fit_excerpt(&mut content, remaining);
         remaining -= content.chars().count();
-        recent.push(ai::ChatMessage {role: message.role.clone(), content});
+        recent.push(ai::ChatMessage {
+            role: message.role.clone(),
+            content,
+        });
     }
     recent.reverse();
     recent
@@ -4236,7 +4231,6 @@ mod tests {
             truncated: false,
             messages: Vec::new(),
             user_turn_count: 0,
-            last_memory_checkpoint_message_index: 0,
             status: AiChatSessionStatus::Active,
         };
         write_ai_chat_session(&root, &valid).unwrap();
@@ -4765,7 +4759,7 @@ mod tests {
         write_workspace_file(&root, "diary/2026_04_03.md", "- private [[Topic]]");
         let session = open_test_session(&root);
         let reader = session.search_reader();
-        let search = |question| ai_context::search(&reader, question, Default::default(), None);
+        let search = |question| reader.retrieve_notes(uniseq_backend::NoteQuery::keywords(question));
         let first = ai_context::prepare(search("milestone"), 2000);
         assert!(first.excerpts.contains("earlier"));
         assert!(!first.excerpts.contains("private"));

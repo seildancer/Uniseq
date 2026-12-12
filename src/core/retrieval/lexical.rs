@@ -161,7 +161,7 @@ mod tests {
         ]);
         let count = |cache: &WorkspaceCache, term: &str| {
             index
-                .scores(cache, &collect(cache, None, None), &[term.into()], 1)
+                .scores(cache, &collect(cache), &[term.into()], 1)
                 .unwrap();
             index
                 .0
@@ -192,13 +192,8 @@ mod tests {
             "pages/A.md",
             "- orbit blue green\n- orbit orbit orbit",
         )]);
-        let run = || {
-            super::super::indexed(
-                &cache,
-                super::super::NoteQuery::new("orbit", "2026-12-12".parse().unwrap()),
-                &index,
-            )
-        };
+        let run =
+            || super::super::indexed(&cache, super::super::NoteQuery::keywords("orbit"), &index);
         assert!(run().notes[0].text.contains("orbit orbit"));
         index
             .0

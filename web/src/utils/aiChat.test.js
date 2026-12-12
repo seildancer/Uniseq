@@ -11,7 +11,6 @@ import {
   applyOpenedAiChatSession,
   applySyncedAiChatSession,
   aiChatView,
-  editorByteOffset,
   filterSources,
   linkNoteCitations,
   retrievalStatus,
@@ -189,6 +188,47 @@ test("stopped requests and invalid retrieval notices cannot erase assistant text
   assert.match(retrievalStatus(unavailable.retrieval), /Lookup unavailable/);
 });
 
+test("planning and indexing can report progress before the first retrieval round", () => {
+  const start = beginAiChatResponse(createClosedAiChatState(), "Question", "now");
+  const status = { request_id: "now", round: 0, mode: "planning", added: 0, total: 0 };
+  const plan = applyAiChatRetrieval(start, { ...status, query: "private question" });
+  assert.deepEqual(plan.retrieval, { round: 0, mode: "planning", added: 0, total: 0 });
+  assert.match(retrievalStatus(plan.retrieval), /Planning/);
+  const indexing = { ...status, mode: "indexing", added: 5, total: 10 };
+  const first = applyAiChatRetrieval(plan, indexing);
+  const second = applyAiChatRetrieval(first, { ...indexing, added: 9 });
+  assert.match(retrievalStatus(second.retrieval), /Indexing.*9\/10/);
+  const initial = applyAiChatRetrieval(second, { ...status, mode: "initial" });
+  assert.equal(initial.retrieval.mode, "initial");
+  assert.equal(applyAiChatRetrieval(initial, indexing), initial);
+  assert.equal(applyAiChatRetrieval(initial, status), initial);
+  assert.equal(applyAiChatRetrieval(plan, { ...indexing, round: 1 }), plan);
+});
+
+test("fallback notices survive retrieval but stay scoped to the current turn", () => {
+  const start = beginAiChatResponse(createClosedAiChatState(), "Question", "now");
+  const event = { request_id: "now", round: 0, added: 0, total: 0 };
+  for (const [mode, notice] of [["plan_unavailable", /basic search/], ["embedding_unavailable", /Semantic search unavailable/]]) {
+    const failed = applyAiChatRetrieval(start, { ...event, mode });
+    assert.match(failed.searchNotice, notice);
+    const first = applyAiChatRetrieval(failed, { ...event, mode: "initial" });
+    assert.equal(first.searchNotice, failed.searchNotice);
+    assert.equal(applyAiChatRetrieval(first, { ...event, mode }), first);
+    assert.equal(beginAiChatResponse(first, "Another question", "next").searchNotice, "");
+    assert.equal(applyLoadedAiChatSession({}, first, false).searchNotice, "");
+  }
+  const unplanned = applyAiChatRetrieval(start, { ...event, mode: "plan_unavailable" });
+  assert.match(unplanned.searchNotice, /won’t update memory/);
+  const temporary = applyAiChatRetrieval({ ...start, isPrivate: true }, { ...event, mode: "plan_unavailable" });
+  assert.doesNotMatch(temporary.searchNotice, /memory/);
+  const lexical = applyAiChatRetrieval(start, { ...event, mode: "embedding_unavailable" });
+  assert.doesNotMatch(lexical.searchNotice, /memory/);
+  const indexing = applyAiChatRetrieval(unplanned, { ...event, mode: "indexing" });
+  const both = applyAiChatRetrieval(indexing, { ...event, mode: "embedding_unavailable" });
+  assert.match(both.searchNotice, /planning and semantic search unavailable/);
+  assert.match(both.searchNotice, /won’t update memory/);
+});
+
 test("filtering sources preserves original numbers and objects across pages, dates and search reasons", () => {
   const sources = [
     { number: 1, page_id: "pages:Atlas/Search", reason: "match", cited: true },
@@ -203,6 +243,8 @@ test("filtering sources preserves original numbers and objects across pages, dat
     assert.equal(hits[0], sources[index]);
   }
   assert.match(sourceReason(sources[2]), /order unknown/);
+  assert.equal(sourceReason({ reason: "outside period" }), "Outside requested dates");
+  assert.equal(sourceReason({ reason: "page" }), "Requested page");
   assert.equal(sourceReason({}), "");
   assert.deepEqual(filterSources(sources, "[9]"), []);
 });
@@ -282,18 +324,26 @@ test("resolveAiChatModel selects a model present in the current catalog", () => 
   assert.equal(resolveAiChatModel("gpt-6-luna", []), "");
 });
 
-test("auto search takes the current editor position without exposing Diary or guessing between streams", () => {
+test("search is independent of the open editor and web access requires an explicit choice", () => {
   const today = "2026_12_11";
-  const dual = { kind: "stream_dual", dateName: today };
-  const read = () => ({ cursor: 8, revision: { content_hash: "999" } });
-  const page = { kind: "page", pageId: "pages:Ideas" };
-  const work = { pageId: "stream:work/2026_12_10", read };
-  const secret = { pageId: "stream:DiArY/2026_12_11", read: () => assert.fail("read Diary") };
-  assert.deepEqual(aiChatView(dual, null, today), { today });
-  assert.deepEqual(aiChatView(dual, secret, today), { today });
-  assert.deepEqual(aiChatView(dual, work, today), { today, page_id: work.pageId, ...read() });
-  assert.deepEqual(aiChatView(page, work, today), { today, page_id: page.pageId });
-  assert.deepEqual(aiChatView(page, { pageId: page.pageId, read }, today), { today, page_id: page.pageId, ...read() });
+  const expected = { root: "C:/notes", today, web_search: false };
+  assert.deepEqual(aiChatView("C:\\notes", today), expected);
+  assert.deepEqual(aiChatView("C:/notes", today, "true"), expected);
+  assert.deepEqual(aiChatView("C:/notes", today, true), { ...expected, web_search: true });
+});
+
+test("web access only applies to the current draft and never carries to the next message or session", () => {
+  const state = createClosedAiChatState();
+  assert.equal(state.webSearch, false);
+  const draft = { ...state, webSearch: true };
+  const first = beginAiChatResponse(draft, "Question", "first");
+  assert.equal(first.webSearch, false);
+  assert.equal(applyLoadedAiChatSession({}, draft, false).webSearch, false);
+  const next = { ...first, draft: "Next question", sending: false, webSearch: true };
+  const retry = beginAiChatResponse(next, "Question", "retry", true);
+  assert.equal(retry.webSearch, true);
+  assert.equal(retry.draft, "Next question");
+  assert.equal(applySyncedAiChatSession({ ...next, sessionId: "synced" }, "synced", null).webSearch, false);
 });
 
 test("a source selects the correct CodeMirror range with mixed line endings and multibyte text", () => {
@@ -304,7 +354,6 @@ test("a source selects the correct CodeMirror range with mixed line endings and 
   const revision = { len_bytes: length(text), content_hash: "123" };
   const handle = { block_span: { start: length(prefix), end: length(prefix + hit) }, source_page_revision: revision };
   const anchor = prefix.length - 1;
-  assert.equal(editorByteOffset(text, anchor), length(prefix));
   assert.deepEqual(sourceSelection(text, revision, handle), { anchor, head: anchor + hit.length });
   assert.equal(sourceSelection(text, { ...revision, content_hash: "124" }, handle), null);
   assert.equal(sourceSelection(text, revision, { ...handle, block_span: { start: 3, end: 4 } }), null);

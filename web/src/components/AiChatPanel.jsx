@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import AiMemory from "./AiMemory.jsx";
 import ReactMarkdown from "react-markdown";
 import breaks from "remark-breaks";
@@ -16,6 +17,8 @@ import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
 const markdownPlugins = [gfm, breaks];
 const markdownComponents = {
+  // Rendering an answer or a synced message must never fetch remote images.
+  img: ({ alt }) => alt || null,
   a: ({ node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" />,
   table: ({ node, ...props }) => (
     <div className="ai-table-scroll" tabIndex={0} role="region" aria-label="Table">
@@ -24,7 +27,8 @@ const markdownComponents = {
   ),
 };
 const invalidNoteName = /[\\/:*?"<>|]/;
-const temporaryNotice = "This chat stays out of history and workspace memory. Notes and messages are sent to OpenAI.";
+const temporaryNotice = "Temporary chats skip history, workspace memory and embeddings. OpenAI receives messages and selected notes.";
+const webNotice = "For this message, OpenAI may use chat and note context in queries sent to external search providers.";
 
 function sessionDate(value) {
   const date = /^\d+$/.test(value) ? new Date(Number(value) * 1000) : new Date(value);
@@ -45,6 +49,7 @@ const ICON_PATHS = {
   copy: "M7 7h9v9H7zM4 12V4h8",
   save: "M5 3h10v14l-5-3-5 3z",
   lock: "M6 8V6a4 4 0 0 1 8 0v2M5 8h10v9H5z",
+  web: "M2 10a8 8 0 1 0 16 0 8 8 0 1 0-16 0M2 10h16M10 2C6 6 6 14 10 18C14 14 14 6 10 2Z",
   eye: "M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5Zm8-2a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
 };
 
@@ -90,7 +95,60 @@ function IconButton({ icon, label, ...props }) {
   );
 }
 
-function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, modelError, models, onRefreshModels }) {
+function EmbeddingSetting({ root, entering, disabled }) {
+  const [enabled, setEnabled] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    invoke("get_ai_embedding_enabled", { root }).then(
+      (saved) => { if (active) setEnabled(saved === true); },
+      () => { if (active) setError("Could not check semantic search settings. Reopen settings to try again."); },
+    );
+    return () => { active = false; };
+  }, [root]);
+
+  async function toggle() {
+    if (disabled || saving || enabled === null) return;
+    setSaving(true);
+    setError("");
+    try {
+      const saved = await invoke("set_ai_embedding_enabled", { root, enabled: !enabled });
+      setEnabled(saved === true);
+    } catch {
+      setError("Could not save this setting. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (error && enabled === null) return <p role="alert">{error}</p>;
+  if (enabled === null || (entering && !enabled)) return null;
+  return (
+    <section className="ai-embedding-setting" aria-label="Semantic search">
+      <h3>Semantic search <span>{enabled ? "On" : "Off"}</span></h3>
+      <p id="ai-embedding-disclosure">
+        Find notes with similar meanings in this workspace on this device. During regular chats,
+        Uniseq sends questions and the contents of every page and stream except Diary to OpenAI
+        in batches. Embedding charges apply. Vectors are cached locally and updated as notes change.
+      </p>
+      {enabled && <p role="status">If you change your API key, enable semantic search again for this workspace.</p>}
+      <button
+        type="button"
+        className="ai-soft-button"
+        aria-describedby="ai-embedding-disclosure"
+        disabled={disabled || saving}
+        onClick={toggle}
+      >
+        {saving ? "Saving…" : enabled ? "Disable and clear embedding cache" : "Enable semantic search"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}
+
+function KeySetup({ root, apiKey, onSave, onDone, disabled, loadError, isMobile, modelError, models, onRefreshModels }) {
   const [replacing, setReplacing] = useState(false);
   const [value, setValue] = useState("");
   const [visible, setVisible] = useState(false);
@@ -236,6 +294,7 @@ function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, model
           {problem && <p className="ai-error" role="alert">{problem}</p>}
         </div>
       )}
+      <EmbeddingSetting key={root} root={root} entering={entering} disabled={saving || disabled} />
     </div>
   );
 }
@@ -378,13 +437,13 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, pendingLabel
 
 export default function AiChatPanel({
   workspaceRoot,
-  searchStatus,
+  searchNotice,
+  webSearch,
+  onToggleWeb,
   retrieval,
-  memoryUpdateFailed,
   isOpen,
   isMobile,
   isPrivate,
-  sessions = [],
   activeSessionId,
   currentPageId,
   savePages = [],
@@ -409,7 +468,7 @@ export default function AiChatPanel({
   canSplit,
   split,
   onToggleSplit,
-  historyState,
+  historyRevision,
   onRefreshHistory,
   onRefreshModels,
   onOpenNote,
@@ -434,6 +493,8 @@ export default function AiChatPanel({
   const headingRef = useRef(null);
   const previousActionRef = useRef(null);
   const [view, setView] = useState("chat");
+  const [sessions, setSessions] = useState([]);
+  const [historyState, setHistoryState] = useState("loading");
   const [showLatest, setShowLatest] = useState(false);
   const [saveContent, setSaveContent] = useState("");
   const [saveTitle, setSaveTitle] = useState("AI notes");
@@ -449,10 +510,24 @@ export default function AiChatPanel({
     ? stopping ? "Stopping response" : retrievalStatus(retrieval)
     : "";
   function openView(nextView) {
-    if (nextView === "history") onRefreshHistory();
     previousActionRef.current = document.activeElement;
     setView(nextView);
   }
+
+  useEffect(() => {
+    if (!isOpen || isPrivate || view !== "history") return;
+    let active = true;
+    setHistoryState("loading");
+    invoke("list_ai_chat_sessions").then(
+      (list) => {
+        if (!active) return;
+        setSessions(list);
+        setHistoryState("ready");
+      },
+      () => { if (active) setHistoryState("error"); },
+    );
+    return () => { active = false; };
+  }, [isOpen, isPrivate, view, historyRevision]);
 
   const previewSave = useCallback((content) => {
     const firstLine = content.split("\n").find((line) => line.trim()) ?? "";
@@ -591,19 +666,18 @@ export default function AiChatPanel({
             <>
               <IconButton icon="back" label="Back to chat" onClick={returnToChat} />
               <h1 id="ai-chat-title" ref={headingRef} tabIndex={-1}>
-                {view === "memory" ? "Workspace memory" : view === "history" ? "Conversations" : view === "connection" ? "Connection" : "Save to note"}
+                {view === "memory" ? "Workspace memory" : view === "history" ? "Conversations" : view === "connection" ? "Connection & search" : "Save to note"}
               </h1>
             </>
           )}
           {view === "chat" && (
             <nav className="ai-chat-toolbar" aria-label="Chat controls">
               {!newThread && <IconButton icon="plus" label="New chat" disabled={busy} onClick={() => newChat(false)} />}
-              {!isPrivate && (!needsSetup || sessions.length > 0 || historyState === "error") &&
-                <IconButton icon="history" label="Chat history" onClick={() => openView("history")} />}
+              {!isPrivate && <IconButton icon="history" label="Chat history" onClick={() => openView("history")} />}
               {!isPrivate && <IconButton icon="memory" label="Workspace memory" disabled={busy} onClick={() => openView("memory")} />}
               {canSplit && <IconButton icon="split" label="Show note beside chat" aria-pressed={split} onClick={onToggleSplit} />}
               {!needsSetup && (
-                <IconButton icon="key" label="Manage API key" onClick={() => openView("connection")} />
+                <IconButton icon="key" label="Manage API key and search" onClick={() => openView("connection")} />
               )}
             </nav>
           )}
@@ -627,6 +701,7 @@ export default function AiChatPanel({
             <div className="ai-connection" role="status">Loading saved API key…</div>
           ) : (
             <KeySetup
+              root={workspaceRoot.replaceAll("\\", "/")}
               apiKey={apiKey}
               disabled={sending}
               isMobile={isMobile}
@@ -749,6 +824,7 @@ export default function AiChatPanel({
               <div className="ai-chat-start">
                 <p>What would you like to ask about?</p>
                 <small>Searches pages and streams automatically, except Diary.</small>
+                {!isPrivate && <button type="button" className="ai-text-button" onClick={() => openView("connection")}>Search settings</button>}
               </div>
             )}
             {!newThread && (
@@ -807,7 +883,7 @@ export default function AiChatPanel({
                     : responseStatus}
               </span>
             </div>
-            {searchStatus && <div className="ai-feedback" role="status">{searchStatus}</div>}
+            {searchNotice && <div className="ai-feedback" role="status">{searchNotice}</div>}
             {savedNote && (
               <div className="ai-feedback">
                 <span role="status">Note saved</span>
@@ -817,11 +893,6 @@ export default function AiChatPanel({
             )}
             {error && !canRetry && <p className="ai-feedback ai-error" role="alert">{error}</p>}
             {responseStatus && !error && <p className="ai-feedback" role="status">{responseStatus}</p>}
-            {memoryUpdateFailed && (
-              <p className="ai-feedback" role="status">
-                Chat saved. Memory update failed. We’ll retry after the next reply in this chat.
-              </p>
-            )}
             {apiKey ? (
               <div className="ai-compose-area">
                 <form
@@ -834,6 +905,7 @@ export default function AiChatPanel({
                   {newThread && isPrivate && (
                     <p className="ai-temporary-info">{temporaryNotice}</p>
                   )}
+                  {webSearch && <p className="ai-temporary-info" role="status">{webNotice}</p>}
                   <textarea
                     className="ai-input"
                     ref={textareaRef}
@@ -888,9 +960,21 @@ export default function AiChatPanel({
                           </option>
                         ))}
                       </select>
+                      <button
+                        className="ai-option-toggle ai-web-toggle"
+                        type="button"
+                        aria-label="Web search for this message"
+                        aria-pressed={webSearch}
+                        disabled={busy}
+                        title="Web search for this message"
+                        onClick={onToggleWeb}
+                      >
+                        <Icon name="web" />
+                        <span>Web</span>
+                      </button>
                       {newThread && (
                         <button
-                          className="ai-private-toggle"
+                          className="ai-option-toggle"
                           type="button"
                           disabled={busy}
                           aria-pressed={isPrivate}
@@ -926,7 +1010,7 @@ export default function AiChatPanel({
                         disabled={loadingSession || !model || !draft.trim()}
                       >
                         <Icon name="send" />
-                        Send
+                          <span>Send</span>
                       </button>
                     )}
                   </div>

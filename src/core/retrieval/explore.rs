@@ -16,7 +16,9 @@ pub enum ExploreMode {
 pub struct Exploration<'a> {
     pub mode: ExploreMode,
     pub keywords: &'a str,
-    pub period: Option<(NaiveDate, NaiveDate)>,
+    /// A soft search preference, applied after all hard date restrictions.
+    pub near: Option<NaiveDate>,
+    pub periods: &'a [(NaiveDate, NaiveDate)],
     /// Zero-based index in the current turn's source list.
     pub source: Option<usize>,
     pub sent: &'a [NoteLocator],
@@ -27,7 +29,8 @@ const MAX_READ: usize = 9600;
 
 pub(crate) fn run(cache: &WorkspaceCache, index: &Lexical, request: Exploration<'_>) -> NoteSearch {
     let mut result = NoteSearch::default();
-    let notes = collect(cache, request.period, None);
+    let mut notes = collect(cache);
+    notes.retain(|n| super::in_periods(n, request.periods));
     let terms = query::terms(&request.keywords.to_lowercase());
     let anchor = if request.mode == ExploreMode::Search {
         if terms.is_empty() || request.source.is_some() {
@@ -123,8 +126,13 @@ pub(crate) fn run(cache: &WorkspaceCache, index: &Lexical, request: Exploration<
             "agent timeline"
         }
         ExploreMode::Links | ExploreMode::Search => {
+            let distance = |i: usize| match (request.mode, request.near, notes[i].date) {
+                (ExploreMode::Search, Some(target), Some(day)) => (day - target).num_days().abs(),
+                _ => i64::MAX,
+            };
             candidates.sort_unstable_by(|a, b| {
                 a.0.cmp(&b.0)
+                    .then_with(|| distance(a.2).cmp(&distance(b.2)))
                     .then_with(|| a.1.total_cmp(&b.1))
                     .then_with(|| notes[b.2].date.cmp(&notes[a.2].date))
                     .then(a.2.cmp(&b.2))
@@ -201,9 +209,10 @@ mod tests {
                 cache,
                 &index,
                 Exploration {
+                    near: None,
                     mode,
                     keywords,
-                    period,
+                    periods: period.as_slice(),
                     sent,
                     source: (!sent.is_empty()).then_some(0),
                 },
@@ -241,11 +250,12 @@ mod tests {
             &cache,
             &index,
             Exploration {
+                near: None,
                 mode: ExploreMode::Search,
                 keywords: "needle",
                 source: None,
                 sent: &[],
-                period: None,
+                periods: &[],
             },
         );
         let first = hits.notes.remove(0);
@@ -254,11 +264,12 @@ mod tests {
             &cache,
             &index,
             Exploration {
+                near: None,
                 mode: ExploreMode::Read,
                 keywords: "conclusion",
                 source: Some(0),
                 sent: std::slice::from_ref(&first.locator),
-                period: None,
+                periods: &[],
             },
         );
         assert_eq!(read.notes[0].locator, first.locator);
