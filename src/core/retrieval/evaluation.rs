@@ -248,7 +248,13 @@ fn large_workspace_has_bounded_and_chronological_evidence() {
     });
     let cache = WorkspaceCache::from_pages(pages);
     let start = Instant::now();
-    let hits = retrieve(&cache, NoteQuery::new("milestone timeline", today));
+    let index = Lexical::default();
+    let run = || indexed(&cache, NoteQuery::new("milestone timeline", today), &index);
+    let first = run();
+    println!("cold: {:?}", start.elapsed());
+    let start = Instant::now();
+    let hits = run();
+    assert_eq!(hits.notes.len(), first.notes.len());
     assert!(hits.notes.len() <= MAX_NOTES);
     assert!(hits.notes.first().unwrap().text.contains("milestone 364"));
     assert!(hits.notes.last().unwrap().text.contains("milestone 0"));

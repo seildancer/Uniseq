@@ -271,21 +271,34 @@ struct OpenAiConfig {
     api_base: String,
 }
 
-pub fn chat_completion(
+pub fn memory_completion(
     system_prompt: &str,
-    prior_messages: &[ChatMessage],
     latest_user_message: &str,
     api_key: &str,
     model: &str,
 ) -> Result<String, ChatError> {
     let config = OpenAiConfig::from_runtime(api_key, model)?;
-    let body = response_request_body(
-        system_prompt,
-        prior_messages,
-        latest_user_message,
-        &config.model,
-    )?;
+    let body = memory_request_body(system_prompt, latest_user_message, &config.model)?;
     request_completion(&config, &body)
+}
+
+fn memory_request_body(
+    prompt: &str,
+    messages: &str,
+    model: &str,
+) -> Result<serde_json::Value, ChatError> {
+    let mut body = response_request_body(prompt, &[], messages, model)?;
+    body["text"] = serde_json::json!({"format":{
+        "type":"json_schema","name":"workspace_memory","strict":true,
+        "schema":{
+            "type":"object","additionalProperties":false,"required":["selections"],
+            "properties":{"selections":{"type":"array","items":{
+                "type":"object","additionalProperties":false,"required":["index","quote"],
+                "properties":{"index":{"type":"integer"},"quote":{"type":"string"}}
+            }}}
+        }
+    }});
+    Ok(body)
 }
 
 fn response_request_body(
@@ -756,8 +769,9 @@ mod tests {
                     { "role": "user", "content": "Latest question" }
                 ])
             );
-            let memory_body =
-                response_request_body("Rewrite memory", &[], "Transcript", model).unwrap();
+            let memory_body = memory_request_body("Rewrite memory", "Transcript", model).unwrap();
+            assert_eq!(memory_body["text"]["format"]["strict"], true);
+            assert_eq!(memory_body["store"], false);
             assert!(memory_body.get("tools").is_none());
         }
     }

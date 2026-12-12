@@ -58,6 +58,7 @@ pub(super) fn matches(text: &str, term: &str) -> bool {
 }
 
 pub(super) fn seeds(
+    bm25: Option<Vec<(f64, f64)>>,
     notes: &[Note],
     terms: &[String],
     literal_count: usize,
@@ -65,41 +66,40 @@ pub(super) fn seeds(
 ) -> Vec<usize> {
     let mut scores = Vec::new();
     for (i, n) in notes.iter().enumerate() {
-        let text = n.text.to_lowercase();
-        let path = n
-            .page
-            .page_hierarchy_display()
-            .unwrap_or_default()
-            .to_lowercase();
-        let mut literal = 0;
-        let mut translated = 0;
-        for (index, term) in terms.iter().enumerate() {
-            let score = if index < literal_count {
-                &mut literal
-            } else {
-                &mut translated
-            };
-            if matches(&text, term) {
-                *score += 3;
-            } else if matches(&path, term) {
-                *score += 2;
+        let (literal, translated) = bm25.as_ref().map(|v| v[i]).unwrap_or_else(|| {
+            if terms.is_empty() {
+                return (0., 0.);
             }
-        }
+            let body = n.text.to_lowercase();
+            let path = n
+                .page
+                .page_hierarchy_display()
+                .unwrap_or_default()
+                .to_lowercase();
+            let hit = |terms: &[String]| {
+                if terms.iter().any(|t| matches(&body, t) || matches(&path, t)) {
+                    -1.0
+                } else {
+                    0.0
+                }
+            };
+            (hit(&terms[..literal_count]), hit(&terms[literal_count..]))
+        });
         let in_project = project.filter(|p| p.is_page_backed()).is_some_and(|p| {
             n.topics
                 .iter()
                 .any(|id| id.segments().starts_with(p.segments()))
         });
-        if literal + translated > 0 || terms.is_empty() && in_project {
+        if literal + translated < 0.0 || terms.is_empty() && in_project {
             scores.push((
                 Reverse(in_project),
-                Reverse((literal, translated)),
+                (literal, translated),
                 Reverse(n.date),
                 i,
             ));
         }
     }
-    scores.sort_unstable();
+    scores.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     scores.into_iter().take(4).map(|(_, _, _, i)| i).collect()
 }
 

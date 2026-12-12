@@ -242,7 +242,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     crate::ai_memory::capture(
         &a,
         &first,
-        r#"[{"index":0,"quote":"I prefer bullet points"}]"#,
+        r#"{"selections":[{"index":0,"quote":"I prefer bullet points"}]}"#,
     )
     .unwrap();
     sync(&a);

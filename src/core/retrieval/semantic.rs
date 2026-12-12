@@ -53,7 +53,8 @@ impl SemanticQuery<'_> {
         seeds: &mut Vec<usize>,
         text: &str,
     ) -> HashMap<usize, usize> {
-        let mut matches = Vec::new();
+        // Only the winner and runner-up participate in confidence and fusion.
+        let mut matches: Vec<(f32, usize, usize)> = Vec::with_capacity(2);
         for (i, n) in notes.iter().enumerate() {
             if let Some((score, offset)) = self
                 .chunks(n)
@@ -61,10 +62,13 @@ impl SemanticQuery<'_> {
                 .map(|(start, vector)| (dot(vector, self.question), *start))
                 .max_by(|a, b| a.0.total_cmp(&b.0))
             {
-                matches.push((score, i, offset));
+                let pos = matches.partition_point(|m| m.0 >= score);
+                if pos < 2 && score.is_finite() {
+                    matches.truncate(1);
+                    matches.insert(pos, (score, i, offset));
+                }
             }
         }
-        matches.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut offsets = HashMap::new();
         let Some(&(top, best, _)) = matches.first() else {
             return offsets;

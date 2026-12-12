@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(test)]
 mod evaluation;
+mod lexical;
+pub(super) use lexical::Lexical;
 mod query;
 mod ranking;
 mod semantic;
@@ -252,7 +254,16 @@ fn ordered<'a>(
     }
 }
 
+#[cfg(test)]
 pub(super) fn retrieve(cache: &WorkspaceCache, request: NoteQuery<'_>) -> NoteSearch {
+    indexed(cache, request, &Lexical::default())
+}
+
+pub(super) fn indexed(
+    cache: &WorkspaceCache,
+    request: NoteQuery<'_>,
+    index: &Lexical,
+) -> NoteSearch {
     let query = Query::parse(request.question, request.today);
     let mut result = NoteSearch {
         period: query.period,
@@ -385,7 +396,13 @@ pub(super) fn retrieve(cache: &WorkspaceCache, request: NoteQuery<'_>) -> NoteSe
         return result;
     }
     let terms = ranking::search_terms(&query.terms);
+    let scores = if terms.is_empty() {
+        None
+    } else {
+        index.scores(cache, &notes, &terms, query.terms.len()).ok()
+    };
     let mut seeds = ranking::seeds(
+        scores,
         &notes,
         &terms,
         query.terms.len(),

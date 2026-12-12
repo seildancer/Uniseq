@@ -75,7 +75,8 @@ impl WorkspaceSearch {
     }
 
     pub fn retrieve_notes(&self, query: super::NoteQuery<'_>) -> super::NoteSearch {
-        super::retrieval::retrieve(&self.state.read().unwrap().cache, query)
+        let state = self.state.read().unwrap();
+        super::retrieval::indexed(&state.cache, query, &state.lexical)
     }
 
     pub fn resolve_note(&self, locator: &super::NoteLocator) -> Option<BlockHandle> {
@@ -103,6 +104,7 @@ struct WatcherHandle {
 
 #[derive(Debug)]
 struct WorkspaceSessionState {
+    lexical: super::retrieval::Lexical,
     root: PathBuf,
     cache: WorkspaceCache,
     fs_snapshot: WorkspaceFsSnapshot,
@@ -196,6 +198,7 @@ impl WorkspaceSession {
 
         Ok(Self {
             state: Arc::new(RwLock::new(WorkspaceSessionState {
+                lexical: Default::default(),
                 root,
                 cache,
                 fs_snapshot,
