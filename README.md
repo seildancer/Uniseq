@@ -130,6 +130,8 @@ AI and sync are support layers, not the core product.
 
 ### AI chat
 
+[Explore the interactive AI Chat architecture diagram (Korean)](docs/ai-chat.html)
+
 Open AI Chat beside a note and ask a question. You can switch from “summarize this note” to a workspace question in the same conversation. Click a numbered citation to select the original passage in a Page or Stream. Ask “what happened after [2]?” to use that citation from the last answer as a date and topic reference.
 
 - Search runs on the device and excludes Diary. It combines words, multilingual E5 embeddings, page links and dates. While indexing is incomplete, chat can still use text and links. Period counts measure distinct outlines with each page link.
