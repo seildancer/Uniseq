@@ -131,9 +131,13 @@ export function useStreamDocumentState({
     handleConflictReload,
     handleSyncReload,
     handlePersisted: (updated, options) => {
-      // The editor needs its committed revision to validate a cursor or citation.
-      if (options?.applyText !== false) setBackedText(updated.text);
-      setBackedRevision(updated.revision);
+      // Keep the displayed snapshot consistent. A revision-only update can
+      // make an undo during this write look saved, losing the pending edit.
+      // useEditorPersistence already has the new revision for the next write.
+      if (options?.applyText !== false) {
+        setBackedText(updated.text);
+        setBackedRevision(updated.revision);
+      }
       if (!existingPageId && backedPageId === fallbackPageId && !skipNextExistingPageHydrationRef.current) {
         loadedPageIdRef.current = fallbackPageId;
         skipNextExistingPageHydrationRef.current = true;
