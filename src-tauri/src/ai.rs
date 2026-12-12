@@ -293,8 +293,8 @@ fn memory_request_body(
         "schema":{
             "type":"object","additionalProperties":false,"required":["selections"],
             "properties":{"selections":{"type":"array","items":{
-                "type":"object","additionalProperties":false,"required":["index","quote"],
-                "properties":{"index":{"type":"integer"},"quote":{"type":"string"}}
+                "type":"object","additionalProperties":false,"required":["index","quote","response_style"],
+                "properties":{"index":{"type":"integer"},"quote":{"type":"string"},"response_style":{"type":"boolean"}}
             }}}
         }
     }});

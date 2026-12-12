@@ -121,10 +121,11 @@ export default function AiMemory({ root }) {
           {data.manual && <p>{data.manual}</p>}
           {controls(null, data.manual)}
           <h2>From conversations</h2>
-          <small>Preferences and decisions from your messages. Deleting a chat also removes its memories.</small>
+          <small>Up to 3 response style preferences, 4 linked statements and 4 keyword matches. Use [[Project/Topic]] in an edit to limit recall to that Page or its descendants. Editing switches a style preference to contextual recall. Deleting a chat also removes its memories.</small>
           {!data.entries.length && <p>No saved statements yet.</p>}
           {data.entries.map((row) => (
             <article key={row.session_id + "/" + row.memory.index}>
+              <small>{row.scope === null ? "Invalid link · excluded" : row.scope?.length ? row.scope.join(" + ") : row.memory.response_style ? "Response style" : "Keyword match"}</small>
               <p>{row.memory.text}</p>
               <details>
                 <summary>{row.title} · {new Date(Number(row.memory.recorded_at) * 1000).toLocaleDateString()}{row.memory.edited && " · Edited"}</summary>

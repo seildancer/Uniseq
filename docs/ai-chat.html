@@ -4,57 +4,122 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Uniseq · AI Chat 아키텍처</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#f5f6f2;color:#182f35;font:15px/1.6 system-ui,sans-serif;word-break:keep-all}main{max-width:1180px;margin:auto;padding:36px 4%}header,nav,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}small,b,code{font:600 12px/1.5 ui-monospace,monospace;letter-spacing:.045em}small{color:#157363}h1{font-size:clamp(26px,4vw,39px);letter-spacing:-.05em;margin:4px 0}p{margin:0;color:#506368}nav{border-radius:10px;padding:4px;background:#e3e9e6;gap:2px}button{color:inherit;font:inherit;cursor:pointer;border:0;border-radius:8px;padding:8px 16px;background:transparent}button[aria-pressed=true]{background:#193a40;color:white}section{display:grid;grid-template-columns:repeat(3,1fr);gap:42px;margin:28px 0 20px}article{position:relative;background:white;padding:17px 19px;border:1px solid #cbdad6;border-radius:13px;border-top:4px solid var(--c,#16836e)}article b{color:var(--c,#157363)}h2{margin:7px 0 4px;font-size:20px;letter-spacing:-.04em}article p{font-size:14px}article:after{position:absolute;content:'→';left:calc(100% + 8px);top:40%;font:26px monospace;color:#547276}article:nth-child(3):after{content:'↓';left:48%;top:calc(100% + 6px)}article:nth-child(n+4){grid-row:2}article:nth-child(4){grid-column:3;--c:#aa501f;background:#fff5e9}article:nth-child(5){grid-column:2}article:nth-child(6){grid-column:1}article:nth-child(n+4):after{content:'←';left:-35px}article:last-child:after{display:none}aside{padding:18px 22px;border-radius:12px;background:#193a40;color:#fff}aside p{color:#d9e9e7;font-size:14px}aside b{color:#92ebd3}summary{cursor:pointer;padding:13px 0;font-weight:600}details{margin-top:14px;border-bottom:1px solid #cad6d4}dl{margin:0 0 16px}dt{font-weight:650}dd{margin:2px 0 11px;color:#506368}code{overflow-wrap:anywhere}footer{margin-top:16px;color:#53676b;font-size:13px}button:focus-visible,summary:focus-visible{outline:3px solid #d78932}
-@media(max-width:800px){main{padding:22px 6%}section{grid-template-columns:1fr;gap:32px}section article:nth-child(n){grid-column:auto;grid-row:auto}section article:nth-child(n):after{content:'↓';left:48%;top:calc(100% + 1px)}}
-@media print{body{background:white}main{padding:0}section{break-inside:avoid}nav button[aria-pressed=false]{display:none}*{print-color-adjust:exact}}
-.stack{display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:1px;background:#436069;border-radius:14px;overflow:hidden;color:white;margin:12px 0}
-.stack>div{background:#163840;padding:16px 20px;overflow-wrap:anywhere}
-.stack strong{display:block;font-size:16px;margin:6px 0}
-.stack small{color:#8fe2ce;letter-spacing:1px}
-.stack div:nth-child(2){background:#126456}
-.stack div:last-child small{color:#ffc28a}
-.stack span{font-size:13px;color:#e5f1ef}
-.limit{color:#53676b;font-size:13px}
-@media(max-width:800px){.stack{grid-template-columns:1fr}header,footer{flex-wrap:wrap;gap:10px}nav{flex-wrap:wrap}}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f4;color:#173338;font:15px/1.63 system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+main{max-width:1220px;margin:auto;padding:36px 4%}
+header,nav,footer,.heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+small,b,code{font:600 12px/1.6 ui-monospace,monospace;letter-spacing:.025em}
+small,b{color:#087461}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.05em;margin:4px 0}
+h2,h3{font-size:18px;letter-spacing:-.035em;margin:6px 0}
+p{margin:5px 0;color:#415960}
+nav{border-radius:12px;padding:4px;background:#e0e9e6;gap:2px}
+button,select{color:inherit;font:inherit;font-weight:650;cursor:pointer;border:0;border-radius:9px;padding:8px 14px;background:transparent}
+button[aria-pressed=true]{background:#17383f;color:white}
+select{border:1px solid #b4c6c4;background:white}
+.intro{color:#405c60;margin:6px 0 22px}
+.lanes,.trace,.decisions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin:12px 0 18px}
+.lanes>div,.trace>div,.decisions>div{position:relative;background:white;border:1px solid #d5e1dd;border-radius:14px;padding:20px;font-size:14px}
+.lanes>div{border-top:4px solid #4a7379}
+.lanes>div:nth-child(2){border-color:#a9d9c8;border-top-color:#0a806a;background:#effbf6}
+.lanes>div:last-child{border-top-color:#c67637;background:#fff9f1}
+.lanes>div:last-child small{color:#96491f}
+.lanes>div:not(:last-child):after,.trace>div:not(:last-child):after{content:"→";position:absolute;right:-22px;top:47%;font-size:19px;color:#50716e}
+hr{border:0;border-top:1px solid #183a4022;margin:18px 0}
+.accent{color:#095b50;margin-top:10px}
+aside{padding:16px 22px;border-radius:13px;background:#183c42;color:#fff}
+aside p{color:#d9e9e7;font-size:14px}aside b{color:#92ebd3}
+.heading{margin:30px 0 10px}.heading h2{font-size:22px}
+.trace>div{border-left:4px solid #56877d}
+.decisions p{margin:12px 0}
+summary{cursor:pointer;padding:14px 0;font-weight:650}
+details{border-top:1px solid #cad6d4}dt{font-weight:650}dd{margin:2px 0 14px;color:#506368;font-size:14px}
+footer,.limit{color:#53676b;font-size:13px}footer{margin-top:20px}
+@media(max-width:850px){main{padding:22px 5%}.lanes,.trace,.decisions{grid-template-columns:1fr;gap:26px}.lanes>div:not(:last-child):after,.trace>div:not(:last-child):after{content:"↓";top:100%;right:48%}}
+@media print{main{padding:0}.lanes>div,.decisions>div,aside,.trace{break-inside:avoid}button[aria-pressed=false]{display:none}*{print-color-adjust:exact}}
 </style>
 <main>
 <header><div><small>UNISEQ　/　SYSTEM MAP</small><h1>AI Chat 아키텍처</h1></div><nav aria-label="대화 방식 비교"><button aria-pressed="true">일반 채팅</button><button aria-pressed="false">임시 채팅</button></nav></header>
-<div class="stack" aria-label="기술별 역할">
-<div><small>01　오픈소스 · 로컬 검색</small><strong>SQLite FTS5 + ONNX Runtime Web</strong><span>BM25로 단어 일치도를 계산하고 E5로 문장의 의미를 벡터화합니다.</span></div>
-<div><small>02　UNISEQ · 근거 구성</small><strong>Stream 날짜 × Page 계층</strong><span>후보 → 링크와 상하위 주제 → 전후 기록 → 원문 위치 및 버전 확인</span></div>
-<div><small>03　외부 API · OPENAI</small><strong>Responses API</strong><span id="model"></span></div>
+<div class="intro">Markdown은 사건의 근거이고, 대화는 사용자 선호와 결정의 출처입니다. 먼저 노트를 찾고, 이번 질문에 적용할 기억을 고릅니다.</div>
+<div class="lanes">
+<div><small>01　동기화하는 원본</small>
+<h2>노트 · Markdown</h2><code>work/2026_02_05.md<br>pages/Atlas___Search.md</code>
+<p>Stream 파일명이 사건 날짜입니다. Page의 <code>___</code>는 계층, <code>[[Atlas/Search]]</code>는 주제 연결입니다. Page 수정일로 사건 순서를 추정하지 않습니다.</p>
+<hr><h2>대화 · JSON + Markdown</h2><code>uniseq/ai/sessions/&lt;id&gt;.json<br>uniseq/ai/memory.md</code>
+<p id="authority"></p></div>
+<div><small>02　기기에서 재구성</small>
+<h2>RAG · 이번 답변의 근거</h2>
+<p>WorkspaceCache → 최상위 블록과 자식 → SQLite FTS5의 BM25 + ONNX Runtime Web의 E5 벡터 → 후보 최대 4개</p>
+<p class="accent">Uniseq가 Page 링크와 상하위 주제, Stream 전후 기록으로 확장합니다. 최대 20개에서 전송 예산에 맞는 발췌만 남깁니다.</p>
+<hr><h2>Memory · 답변 맥락</h2>
+<p id="recall"></p></div>
+<div><small>03　OPENAI → 원문 검증</small>
+<h2>Responses API</h2><p id="send"></p>
+<code>store: false · 웹 검색 가능</code>
+<hr><h2>인용 → 다음 질문</h2>
+<p>실제 발췌 번호만 인용으로 인정합니다. Page ID, 위치와 지문으로 원문을 재확인합니다. 기억은 노트의 증거가 될 수 없습니다.</p>
+<hr><h2>기억 갱신</h2><p id="model"></p></div>
 </div>
-<div class="limit">LanceDB는 비교 실험에만 사용했습니다. Mem0는 사용하지 않습니다. 일반 채팅의 기억은 세션 JSON과 memory.md에서 관리합니다.</div>
-<p>질문에서 원문 확인까지 · 초록색은 기기 내부 처리, 주황색은 외부 추론 요청입니다.</p>
-<section>
-<article><b>01　REACT</b><h2>질문과 화면 맥락</h2><p>질문, 현재 Page·Stream의 ID, 커서 위치와 문서 버전, 현지 날짜를 전달합니다.</p></article>
-<article><b>02　WEB WORKER + RUST</b><h2>로컬 결합 검색</h2><p>Diary를 제외하고 FTS5의 본문·경로 순위와 E5 벡터의 유사도를 결합해 최대 4개를 고릅니다.</p></article>
-<article><b>03　RUST CORE</b><h2>주제와 시간으로 확장</h2><p>태그와 Page 계층, 전후 기록을 따라갑니다. 기간별 집계는 예시를 추리기 전에 계산합니다.</p></article>
-<article><b>04　OPENAI RESPONSES API</b><h2>답변 생성</h2><p id="send"></p><code>store: false</code></article>
-<article><b>05　TAURI → REACT</b><h2>스트리밍과 인용</h2><p>생성 중인 답변을 표시합니다. 완료 후 실제로 전달한 근거와 [번호]를 대조해 인용과 나머지 후보를 구분합니다.</p></article>
-<article><b>06　CODEMIRROR</b><h2>원문 확인과 후속 질문</h2><p>인용을 누르면 위치와 지문을 확인해 원문을 선택합니다. “[2] 이후엔?”은 직전 인용을 기준으로 다시 검색합니다.</p></article>
-</section>
 <aside aria-live="polite"><b id="label"></b><h2 id="storage"></h2><p id="note"></p></aside>
+<div class="heading"><div><small>TRACE　/　가상 예시</small><h2>“[1] 이후 검색 기능은 어떻게 바뀌었어?”</h2></div>
+<label>상황 선택　<select id="scenario"><option>후속 질문</option><option>원문 변경</option><option>다른 프로젝트</option><option>대화 삭제</option></select></label></div>
+<div class="trace" aria-live="polite">
+<div><small>기준 기록</small><p id="anchor"></p></div>
+<div><small>근거 선택</small><p id="evidence"></p></div>
+<div><small>기억 선택</small><p id="selected"></p></div>
+</div>
+<p class="limit">선택한 상황의 처리 규칙을 설명하는 예시입니다. 실제 워크스페이스에 접근하거나 모델을 호출하지 않습니다.</p>
+<div class="heading"><div><small>DECISIONS　/　선택 근거와 재검토 조건</small><h2>어디까지 오픈소스에 맡겼나</h2></div></div>
+<div class="decisions">
+<div><h3>검색 엔진</h3><p><b>SQLite FTS5 + E5</b>　기존 SQLite가 어휘 검색과 벡터 캐시를 맡습니다. ONNX는 벡터 생성기입니다. Rust가 살아 있는 블록의 벡터만 전수 비교해 상위 두 개를 유지합니다.</p>
+<p>같은 노트가 이동해도 내용 해시로 임베딩을 재사용하고 인용 위치는 현재 파일에서 구합니다. 단, 비교 비용은 조각 수에 비례합니다.</p>
+<p><b>LanceDB 재검토</b>　소규모 초기 후보 평가에서 기본 Lance FTS는 4/7, Lance 혼합은 5/7, 현재 용어 확장 포함 FTS5는 6/7입니다. 전처리가 달라 엔진 우열을 뜻하지 않습니다. 대형 작업공간에서 동일 임베딩·기간 필터로 p95 지연, 메모리, 검색 재현율과 삭제 직후 결과를 비교해야 합니다.</p></div>
+<div><h3>지속 기억</h3><p><b>세션 JSON + SQLite FTS5</b>　선별은 OpenAI Structured Outputs, 검증은 Serde와 SHA-256, 관련 문장 정렬은 BM25가 맡습니다. 출처 메시지와 처리 위치를 같은 파일에 원자적으로 기록합니다.</p>
+<p>대화 삭제가 해당 사본의 기억 삭제로 이어집니다. 두 기기에서 수정한 대화를 모두 보존하면 각 사본이 별도 출처가 됩니다. 임시 색인은 매번 재생성하므로 파일 수에 따라 읽기 비용이 늘어납니다.</p>
+<p><b>Mem0 재검토</b>　별도 저장소를 두면 오프라인 충돌과 삭제를 양쪽에 반영해야 합니다. 현재는 의미가 같은 문장이나 상충하는 결정을 자동 병합하지 않습니다. Mem0의 정정·망각 품질과 원본 삭제 전파는 직접 비교하지 않았습니다.</p></div>
+<div><h3>Uniseq가 맡는 규칙</h3><p><b>시간 × 계층</b>　날짜 범위와 집계를 원문 블록에 먼저 적용합니다. 같은 블록의 링크는 한 번만 세며, 예시 개수로 총계를 추정하지 않습니다. 연대기 검색에서는 최초·중간·최근 근거를 우선합니다.</p>
+<p><b>기억 범위</b>　질문과 전송 예산 안의 주 일치·현재 노트에서 Page 범위를 얻습니다. 후속 질문은 직전 인용을 재검증하고 이번 발췌에서도 이어지는 주제만 물려받습니다. 원 발언의 모든 링크에 같은 Page 또는 하위 Page가 있어야 합니다. 직접 편집하면 편집문이 기준입니다.</p>
+<p><b>한계</b>　링크는 관련성 신호입니다. 접근 권한을 보장하지 않습니다. 링크 없는 결정은 단어가 다르면 놓칠 수 있고, 응답 스타일 분류도 틀릴 수 있습니다.</p></div>
+</div>
+<details open><summary>장애·변경 시 동작과 회귀 검사</summary><dl>
+<dt>원문 이동·삭제 · retrieval.rs / lexical.rs</dt><dd>현재 위치와 지문을 확인합니다. 같은 원문을 고유하게 찾지 못하면 기준을 다시 묻습니다. Diary는 노트 검색에서 제외합니다. 이전 답변에 이미 쓰인 내용은 대화에 남을 수 있습니다.</dd>
+<dt>SQLite 손상·모델 미준비 · ai_index.rs / lexical.rs</dt><dd>노트 FTS 실패 시 본문 검색 후 다음 질문에서 재생성합니다. 기억 FTS 실패 시 키워드 기억을 생략합니다. 임베딩 미준비 시 어휘·관계 검색을 사용합니다. 일반 채팅의 벡터 캐시는 동기화하지 않습니다.</dd>
+<dt>기억 변조·중단 · ai_memory.rs / sync/ai_tests.rs</dt><dd>사용자 메시지 해시와 자동 인용문을 다시 검사합니다. 새 자동 인용은 전체 한 줄과 일치해야 하므로 일부 복합 문장을 놓칠 수 있습니다. 요청 실패 시 처리 위치를 진행하지 않습니다. 처리 중 삭제된 대화를 되살리지 않습니다.</dd>
+<dt>측정 · Linux 디버그 빌드, 합성 자료</dt><dd>필수 근거 20/20, 제외 대상 노출 0건. 실제 E5 혼합 검색 10/11, 무관 질문 4건의 오탐 0건. 12,045블록 첫 검색 약 88ms, 재검색 약 39ms(임베딩·API 제외). 256개 짧은 세션 파일에서 오래된 기억 회수 약 12ms(파일 읽기 포함). 단일 실행이며 운영 p95가 아닙니다.</dd>
+<dt>재현</dt><dd><code>cargo test --workspace --locked -- --include-ignored --nocapture</code><br>웹 의존성과 Tauri 빌드 환경이 필요합니다. Rust 254개와 웹 85개 테스트, Tauri 내장 자산 빌드를 통과했습니다. 실제 OpenAI 답변·기억 선별, 장기 사용 데이터와 여러 OS에서의 지연은 미검증입니다.</dd>
+</dl></details>
 <details><summary>구현 파일과 데이터 경계 보기</summary><dl>
 <dt>화면과 검색 준비</dt><dd><code>web/src/App.jsx · components/AiChatPanel.jsx · search/localSearch.js · search/embedding.worker.js</code><br>ONNX Runtime Web으로 384차원 벡터를 생성합니다. 모델이 준비되지 않으면 본문과 관계 검색으로 진행합니다.</dd>
 <dt>색인과 검색</dt><dd><code>src-tauri/src/ai_index.rs · src/core/retrieval/{query,lexical,ranking,semantic}.rs</code><br>FTS5는 워크스페이스별 메모리에서 변경·삭제된 페이지를 반영합니다. 오류가 나면 원문을 직접 검색하고 다음 질의에서 색인을 다시 만듭니다. 벡터는 Rust에서 전체 비교해 상위 2개만 유지합니다. 임베딩 입력은 384자씩 64자를 겹쳐 분할합니다. 일반 채팅의 SQLite 캐시는 조각 해시와 벡터를 저장하며 동기화에서 제외됩니다.</dd>
 <dt>근거와 답변</dt><dd><code>src-tauri/src/{lib,ai_context,ai}.rs</code><br>근거는 최대 20개, 각 2,400자입니다. 인용 번호가 유효해도 주장의 정확성은 원문에서 확인해야 합니다. 모델은 웹 검색도 사용할 수 있습니다.</dd>
 <dt>일반 대화의 기억과 동기화</dt><dd><code>src-tauri/src/{ai_memory,sync}.rs · web/src/components/AiMemory.jsx</code><br>별도 OpenAI 요청의 Structured Outputs(JSON Schema)로 사용자 발언 중 선호와 결정을 선택합니다. 원문에 있는 인용만 출처 및 처리 위치와 함께 세션에 저장합니다. 대화 삭제 시 해당 기억도 삭제됩니다. 직접 관리하는 memory.md는 유지됩니다. 동시 수정 시 두 대화를 모두 보존할 수 있습니다.</dd>
 </dl></details>
-<details><summary>검증 범위와 남은 한계</summary><p>한영 합성 자료에서 초기 후보 6/7건, 관계 확장 후 필수 근거 20/20건을 찾았습니다. 12,045개 블록에서 첫 검색 약 95ms, 재검색 약 45ms였습니다. Linux 디버그 빌드의 단일 측정이며 임베딩과 API 시간은 제외합니다.</p><p>한국어 접두어와 한영 용어, 날짜 해석에는 규칙을 사용합니다. 벡터 비교 비용은 기록 수에 따라 증가합니다. 실제 OpenAI 답변과 기억 선별 품질은 별도 검증이 필요합니다.</p></details>
 <footer><span>API 키는 기기 설정에 저장합니다.</span><code>UNISEQ　·　temp_aichat　/　2026.12</code></footer>
 </main>
 <script>
+const scenario=document.getElementById('scenario');
 const buttons=document.querySelectorAll('button');
-function render(temp){
-buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(temp))));
 const set=(id,value)=>document.getElementById(id).textContent=value;
-set('model',temp?'답변만 스트리밍합니다. 기억 선별 요청은 보내지 않습니다.':'답변을 스트리밍하고 별도 요청에서 Structured Outputs로 기억 후보를 받습니다.');
-set('send',temp?'질문, 임시 대화의 최근 메시지와 선택한 노트 발췌를 전송합니다. 공유 기억은 제외합니다.':'질문, 최근 메시지, 선택한 노트 발췌와 적용할 워크스페이스 기억을 전송합니다.');
-set('label',temp?'TEMPORARY　/　메모리 전용':'WORKSPACE　/　uniseq/ai/');
-set('storage',temp?'임시 대화 → 앱 메모리에서만 유지':'세션 JSON + memory.md　↔　워크스페이스 동기화　↔　다른 기기');
-set('note',temp?'대화 파일을 만들지 않고 공유 기억을 읽거나 갱신하지 않습니다. 벡터도 디스크에 저장하지 않습니다. 답변 생성에는 OpenAI 연결이 필요합니다.':'답변별 출처와 대화에서 고른 기억을 세션에 함께 저장합니다. 직접 작성한 기억은 memory.md에 남습니다. 검색용 .cache/는 기기마다 다시 만듭니다.');
+function render(temp){
+  buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===Number(temp))));
+  set('authority',temp?'임시 대화는 앱 메모리에만 유지합니다. 공유 기억 파일을 건너뜁니다.':'세션은 메시지·출처·기억·처리 위치를 함께 보존합니다. memory.md는 사용자가 직접 관리합니다.');
+  set('recall',temp?'공유 기억 조회와 추출을 모두 생략합니다. 임시 대화 안의 최근 메시지는 이어집니다.':'수동 메모 6,000자 + 답변 형식 3건 + Page 범위 일치 4건 + 링크 없는 BM25 일치 4건까지, 합계 최대 12,000자입니다.');
+  set('send',temp?'질문 + 임시 대화의 최근 메시지 + 선택한 노트 발췌를 보냅니다.':'질문 + 최근 메시지 + 선택한 노트 발췌 + 적용할 기억을 보냅니다.');
+  set('model',temp?'기억 선별 요청을 보내지 않습니다.':'별도 요청에 새 사용자 발언을 보냅니다. Structured Outputs로 후보와 형식을 받아 원문과 대조합니다.');
+  set('label',temp?'TEMPORARY　/　기기 메모리':'WORKSPACE　/　기기 간 동기화');
+  set('storage',temp?'대화 종료 후 공유 기억에 남기지 않습니다':'노트 → 근거　·　사용자 발언 → 기억　·　색인 → 기기에서 재생성');
+  set('note',temp?'임시 채팅도 OpenAI 연결이 필요합니다. 대화와 새 벡터를 디스크에 기록하지 않습니다.':'일반 채팅의 벡터 캐시는 uniseq/ai/.cache/에 둡니다. FTS5 색인은 메모리에만 두고 동기화하지 않습니다.');
+  const n=scenario.selectedIndex;
+  const steps=[
+    ['2월 5일 [1]에 [[Atlas]]와 [[Atlas/Search]]가 함께 있습니다.','2월 8일 [[Atlas/Search/Mobile]]은 포함합니다. 기준일과 같은 날의 기록, 상위 Atlas만 있는 기록과 형제 Billing은 제외합니다.','양쪽에서 확인한 Atlas/Search 결정은 후보가 됩니다. 새 기록에만 있는 Mobile 전용 기억은 제외합니다.'],
+    ['[1]의 문장이 바뀌어 원래 지문과 일치하는 블록이 없습니다.','이전 오프셋의 새 문장을 쓰지 않습니다. 기준을 다시 확인하도록 요청합니다.','변경 전 노트의 링크로 프로젝트 기억을 부르지 않습니다. 공통 스타일은 적용할 수 있습니다.'],
+    ['[1]이 [[Atlas/Billing]]에만 연결되어 있습니다.','Billing과 하위 Page의 이후 기록을 찾습니다. 검색 프로젝트로 넘어가지 않습니다.','이전에 [[Atlas/Search]]에서 결정한 저장 방식은 형제 Page의 기억이라 제외합니다.'],
+    ['[1]은 현재 대화에 남아 있고, 과거 결정을 저장한 다른 대화를 삭제했습니다.','노트가 남아 있으면 Stream 날짜와 링크로 계속 찾습니다.','삭제한 세션의 기억은 재조회되지 않습니다. memory.md와 별도로 보존한 충돌 사본은 남습니다.']
+  ][n];
+  set('anchor',steps[0]);set('evidence',steps[1]);set('selected',temp?'임시 채팅은 모든 공유 기억을 제외합니다.':steps[2]);
 }
-buttons.forEach((b,i)=>b.onclick=()=>render(i===1));render(false);
+buttons.forEach((b,i)=>b.onclick=()=>render(i===1));
+scenario.onchange=()=>render(buttons[1].getAttribute('aria-pressed')==='true');
+render(false);
 </script>
 </html>

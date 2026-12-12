@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod evaluation;
 mod lexical;
 pub(super) use lexical::Lexical;
+pub use lexical::rank_statements;
 mod query;
 mod ranking;
 mod semantic;
@@ -64,6 +65,8 @@ pub struct NoteSearch {
     pub aggregate: Option<TopicCounts>,
     pub truncated: bool,
     pub needs_target: bool,
+    /// Most specific Page links from a revalidated follow-up anchor.
+    pub thread_topics: BTreeSet<PageId>,
 }
 
 #[derive(Debug)]
@@ -318,12 +321,17 @@ pub(super) fn indexed(
         } else {
             vec![]
         };
+        result.thread_topics = ranking::thread_topics(anchor);
         let related: Vec<_> = notes
             .iter()
             .filter(|n| {
                 in_period(n, result.period)
                     && (std::ptr::eq(*n, anchor)
-                        || ranking::shares_topic(anchor, n)
+                        || result.thread_topics.iter().any(|tag| {
+                            n.topics
+                                .iter()
+                                .any(|id| id.segments().starts_with(tag.segments()))
+                        })
                         || related_by_text.iter().any(|other| std::ptr::eq(*other, *n)))
             })
             .collect();
@@ -593,6 +601,17 @@ mod tests {
                 .is_empty()
         );
         assert!(retrieve(&cache, make("2026-02-30 pivot")).needs_target);
+        cache.upsert_page(file(
+            "work/2026_02_08.md",
+            "- child [[P/Q/Mobile]]\n- sibling [[P/R]]\n- prefix [[P/QA]]",
+        ));
+        let after = retrieve(&cache, make("after that"));
+        assert_eq!(after.notes.len(), 2);
+        assert_eq!(
+            after.thread_topics,
+            BTreeSet::from([PageId::new(["P", "Q"]).unwrap()])
+        );
+        assert!(after.notes[1].text.contains("child"));
         cache.remove_page(&anchor.page_id);
         let result = retrieve(&cache, make("after that"));
         assert!(result.needs_target && result.notes.is_empty());

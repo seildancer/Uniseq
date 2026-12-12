@@ -37,6 +37,7 @@ impl Source {
 }
 
 pub(super) struct Prepared {
+    pub topics: std::collections::BTreeSet<uniseq_backend::PageId>,
     pub system_prompt: String,
     pub preview_summary: String,
     pub sources: Vec<Source>,
@@ -135,6 +136,7 @@ pub(super) fn search_with_vectors(
 }
 
 pub(super) fn prepare(result: NoteSearch, mut budget: usize) -> Prepared {
+    let mut topics = std::collections::BTreeSet::new();
     let mut body = String::new();
     let mut sources = Vec::new();
     let mut truncated = result.truncated;
@@ -179,6 +181,31 @@ pub(super) fn prepare(result: NoteSearch, mut budget: usize) -> Prepared {
             truncated = true;
             break;
         }
+        // Never infer a memory scope from omitted text or expanded neighbours.
+        if matches!(note.reason, "match" | "current") {
+            if note.locator.page_id.is_page_backed() {
+                topics.insert(note.locator.page_id.clone());
+            }
+            topics.extend(super::ai_memory::links(&note.text));
+        } else if note.reason == "prior topic" && !result.thread_topics.is_empty() {
+            // Reconfirm the prior scope in a visible excerpt. Never inherit
+            // the new note's other links, or a more specific subproject.
+            let mut visible = super::ai_memory::links(&note.text);
+            if note.locator.page_id.is_page_backed() {
+                visible.insert(note.locator.page_id.clone());
+            }
+            topics.extend(
+                result
+                    .thread_topics
+                    .iter()
+                    .filter(|tag| {
+                        visible
+                            .iter()
+                            .any(|id| id.segments().starts_with(tag.segments()))
+                    })
+                    .cloned(),
+            );
+        }
         budget -= size;
         body.push_str(&fragment);
         truncated |= note.trimmed;
@@ -220,6 +247,7 @@ Compare changes and continuities using dated records. Undated pages do not estab
 Results may be partial. Never infer a frequency ranking from sampled excerpts.\n\nWorkspace excerpts (Diary excluded)\n{body}"
     );
     Prepared {
+        topics,
         system_prompt,
         preview_summary,
         truncated,
@@ -327,5 +355,41 @@ mod tests {
         assert!(prepared.truncated);
         assert_eq!(prepared.sources.len(), 1);
         assert!(!prepared.system_prompt.contains("note 2"));
+    }
+    #[test]
+    fn memory_follows_only_in_budget_direct_evidence() {
+        let mut notes: Vec<_> = (1..=3).map(candidate).collect();
+        notes[0].text = "[[Neighbour]]".into();
+        notes[1].text = "[[Atlas/Search]]".into();
+        notes[2].reason = "current";
+        notes[2].text = format!("[[Omitted]] {}", "a".repeat(2000));
+        let prepared = prepare(
+            NoteSearch {
+                notes,
+                ..Default::default()
+            },
+            500,
+        );
+        assert_eq!(prepared.sources.len(), 2);
+        assert_eq!(prepared.topics, crate::ai_memory::links("[[Atlas/Search]]"));
+        assert_eq!(prepared.topics.len(), 1);
+    }
+    #[test]
+    fn followup_requires_both_a_live_anchor_and_visible_continuation() {
+        let run = |budget| {
+            let mut note = candidate(1);
+            note.reason = "prior topic";
+            note.text = "[[Atlas/Search/Mobile]] [[Other]]".into();
+            prepare(
+                NoteSearch {
+                    notes: vec![note],
+                    thread_topics: crate::ai_memory::links("[[Atlas/Search]] [[Missing]]"),
+                    ..Default::default()
+                },
+                budget,
+            )
+        };
+        assert_eq!(run(500).topics, crate::ai_memory::links("[[Atlas/Search]]"));
+        assert!(run(1).topics.is_empty());
     }
 }

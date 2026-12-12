@@ -115,6 +115,17 @@ pub(super) fn shares_topic(seed: &Note, other: &Note) -> bool {
         .any(|tag| !seed.topics.iter().any(|id| descendant(id, tag)))
 }
 
+/// Continue a dated thread when later entries move into a more specific
+/// subpage. A broad co-tag must never admit siblings of the specific tag.
+pub(super) fn thread_topics(anchor: &Note) -> BTreeSet<PageId> {
+    anchor
+        .topics
+        .iter()
+        .filter(|tag| !anchor.topics.iter().any(|id| descendant(id, tag)))
+        .map(|id| (*id).clone())
+        .collect()
+}
+
 fn hierarchy(seed: &Note, other: &Note) -> bool {
     seed.topics.iter().any(|tag| {
         other.page.is_page_backed() && descendant(tag, other.page)

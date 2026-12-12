@@ -242,7 +242,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     crate::ai_memory::capture(
         &a,
         &first,
-        r#"{"selections":[{"index":0,"quote":"I prefer bullet points"}]}"#,
+        r#"{"selections":[{"index":0,"quote":"I prefer bullet points","response_style":true}]}"#,
     )
     .unwrap();
     sync(&a);
@@ -256,7 +256,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     );
     sync(&b);
     assert!(
-        crate::ai_memory::prompt(&b)
+        crate::ai_memory::prompt(&b,"", Default::default())
             .unwrap()
             .contains("bullet points")
     );
@@ -283,7 +283,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
             right.messages
         );
         assert_eq!(
-            crate::ai_memory::prompt(root)
+            crate::ai_memory::prompt(root,"", Default::default())
                 .unwrap()
                 .matches("bullet points")
                 .count(),

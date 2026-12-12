@@ -126,6 +126,27 @@ impl Lexical {
     }
 }
 
+/// Rank session statements without keeping a second durable copy. Input is
+/// newest first, so equal relevance preserves the caller's chronological order.
+pub fn rank_statements(question: &str, statements: &[&str]) -> rusqlite::Result<Vec<usize>> {
+    let terms = super::query::terms(&question.to_lowercase());
+    if statements.is_empty() || terms.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut index = Index::new()?;
+    let tx = index.db.transaction()?;
+    {
+        let mut insert = tx.prepare("INSERT INTO docs(rowid,body,path) VALUES(?,?,'')")?;
+        for (i, text) in statements.iter().enumerate() {
+            insert.execute(params![i + 1, text])?;
+        }
+    }
+    tx.commit()?;
+    let mut hits: Vec<_> = index.search(&terms)?.into_iter().collect();
+    hits.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    Ok(hits.into_iter().map(|(row, _)| row as usize - 1).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2586,18 +2586,6 @@ async fn run_ai_chat(
             }
         }
     };
-    let memory = if session_is_private {
-        String::new()
-    } else {
-        let history = state.ai_history_lock.clone();
-        let root = workspace_root.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _history = history.lock().unwrap();
-            ai_memory::prompt(&root)
-        })
-        .await
-        .map_err(|_| ErrorDto::ai_chat_request("Cannot load workspace memory"))??
-    };
     let prepared = {
         let reader = {
             let controller = state.controller.lock().unwrap();
@@ -2624,6 +2612,20 @@ async fn run_ai_chat(
         })
         .await
         .map_err(|_| ErrorDto::ai_chat_request("Note search failed"))?
+    };
+    let memory = if session_is_private {
+        String::new()
+    } else {
+        let history = state.ai_history_lock.clone();
+        let root = workspace_root.clone();
+        let question = latest_user_message.clone();
+        let topics = prepared.topics;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _history = history.lock().unwrap();
+            ai_memory::prompt(&root, &question, topics)
+        })
+        .await
+        .map_err(|_| ErrorDto::ai_chat_request("Cannot load workspace memory"))??
     };
     session.preview_summary = prepared.preview_summary;
     session.truncated = prepared.truncated;
