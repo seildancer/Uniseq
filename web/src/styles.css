@@ -2466,11 +2466,10 @@ h2 {
   flex-grow: 1;
 }
 
-/* Keep blank separators editable at full line height while writing. */
-.stream-editor-pane .cm-editor:not(.cm-focused) .cm-line.thought-separator {
+/* Keep the source lines editable without expanding the gap on focus. */
+.stream-editor-pane .cm-line.thought-separator {
   height: var(--separator-height);
   line-height: var(--separator-height);
-  overflow: hidden;
 }
 
 .stream-panel-reveal {

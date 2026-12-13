@@ -47,10 +47,12 @@ export function thoughtCardLines(doc, spans) {
   let previous = 0;
   for (const { from, to } of spans) {
     // Parent spans precede and contain all their descendants.
-    if (from < end || to <= from) continue;
+    // The parser also emits an empty draft at EOF after the third Enter.
+    const isDraft = from === to && to === doc.length;
+    if (from < end || (to <= from && !isDraft)) continue;
     end = to;
     const first = doc.lineAt(from).number;
-    let last = doc.lineAt(to - 1).number;
+    let last = isDraft ? first : doc.lineAt(to - 1).number;
     if (first <= previous) continue;
     if (previous && first > previous + 1 && !doc.sliceString(doc.line(previous).to, doc.line(first).from).trim()) {
       const separator = Decoration.line({

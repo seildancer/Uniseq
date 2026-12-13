@@ -38,6 +38,26 @@ test("only blank lines between cards are compact separators", () => {
   assert.deepEqual(separators, [2, 3]);
 });
 
+test("three Enters give the empty draft the same card and gap as a written note", () => {
+  for (const next of ["", "다음 기록"]) {
+    const source = "첫 줄🌱\n\n\n" + next;
+    const { doc } = EditorState.create({ doc: source });
+    const cards = thoughtCardLines(doc, [
+      { from: 0, to: doc.line(1).to },
+      { from: doc.line(4).from, to: doc.length },
+    ]);
+    const lines = [];
+    cards.between(0, doc.length, (from, _, line) => lines.push([from, line.spec.class, line.spec.attributes?.style]));
+    assert.deepEqual(lines, [
+      [0, "thought-card thought-start thought-end", undefined],
+      [doc.line(2).from, "thought-separator", "--separator-height: 2.5px"],
+      [doc.line(3).from, "thought-separator", "--separator-height: 2.5px"],
+      [doc.line(4).from, "thought-card thought-start thought-end", undefined],
+    ]);
+    assert.equal(doc.toString(), source);
+  }
+});
+
 test("cards group child bullets and keep prose paragraphs together", () => {
   const { doc } = EditorState.create({ doc: "- a\n  - b\n- c\ntext\n\nmore" });
   const cards = thoughtCardLines(doc, [
