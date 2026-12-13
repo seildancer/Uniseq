@@ -14,7 +14,7 @@ import {
 import LinkedReferences from "./components/LinkedReferences.jsx";
 import StreamWorkspace from "./components/StreamWorkspace.jsx";
 import SyncConflictComparison from "./components/SyncConflictComparison.jsx";
-import { WorkspaceSyncIndicator, WorkspaceSyncRetry } from "./components/WorkspaceSyncProgress.jsx";
+import { SyncProgressOverlay, WorkspaceSyncIndicator, WorkspaceSyncRetry } from "./components/WorkspaceSyncProgress.jsx";
 import WorkspaceSearch, { SearchIcon } from "./components/WorkspaceSearch.jsx";
 import { areArraysEqual } from "./utils/arrays.js";
 import pageLeafName from "./utils/pageLeafName.js";
@@ -964,7 +964,6 @@ export default function App() {
   const [onboardingTab, setOnboardingTab] = useState("create");
   const [remoteOpenTab, setRemoteOpenTab] = useState("uniseq");
   const [syncStatus, setSyncStatus] = useState(null);
-  const [initialPullProgress, setInitialPullProgress] = useState(null);
   const [workspaceSyncProgress] = useState(createSyncProgressStore);
   const [foregroundSync, setForegroundSync] = useState(null);
   const [startupSyncError, setStartupSyncError] = useState(null);
@@ -2205,7 +2204,7 @@ export default function App() {
     remoteOpenRunningRef.current = true;
     retryRemoteOnReturnRef.current = false;
     setBusyAction("open-remote");
-    setInitialPullProgress({
+    workspaceSyncProgress.set({
       operation: "initial_pull",
       phase: "listing",
       current: 0,
@@ -2249,7 +2248,7 @@ export default function App() {
       setActionError(normalizeError(error));
     } finally {
       remoteOpenRunningRef.current = false;
-      setInitialPullProgress(null);
+      workspaceSyncProgress.set(null);
       setBusyAction("");
     }
     if (retryRemoteOnReturnRef.current && !document.hidden) {
@@ -3275,40 +3274,6 @@ export default function App() {
     );
   }
 
-  function renderSyncProgressOverlay() {
-    if (busyAction !== "open-remote") return null;
-    const progress = initialPullProgress;
-    const total = Number(progress?.total ?? 0);
-    const current = Math.min(Number(progress?.current ?? 0), total || Number(progress?.current ?? 0));
-    const determinate = total > 0;
-    const percent = determinate
-      ? Math.max(current > 0 ? 4 : 0, Math.round((current / total) * 100))
-      : null;
-
-    return (
-      <div className="progress-overlay" role="status" aria-live="polite" aria-busy="true">
-        <div className="progress-card">
-          <div className="progress-card-copy">
-            <strong>Opening remote workspace</strong>
-            <span>{progress?.detail ?? "Preparing remote workspace"}</span>
-          </div>
-          <div className={`progress-bar${determinate ? "" : " progress-bar--indeterminate"}`} aria-hidden="true">
-            <div className="progress-bar-fill" style={determinate ? { width: `${percent}%` } : undefined} />
-          </div>
-          <div className="progress-meta">
-            <span>{determinate ? `${current} / ${total}` : "Preparing..."}</span>
-            {progress?.phase ? <span>{String(progress.phase).replaceAll("_", " ")}</span> : null}
-          </div>
-          {progress?.path ? (
-            <div className="progress-path" title={progress.path}>
-              {progress.path}
-            </div>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
-
   async function renamePage(pageId, newTitle, onSuccess) {
     const trimmedTitle = newTitle.trim();
     if (!pageId || !trimmedTitle) return;
@@ -4027,7 +3992,9 @@ export default function App() {
   useEffect(() => {
     const subscriptions = [
       listen("sync-background-finished", ({ payload }) => {
-        workspaceSyncProgress.set(null);
+        if (!manualSyncRunningRef.current && !remoteOpenRunningRef.current) {
+          workspaceSyncProgress.set(null);
+        }
         startTransition(() => {
           if (payload.full && startupSyncRootRef.current === payload.root) {
             startupSyncRootRef.current = null;
@@ -4271,7 +4238,7 @@ export default function App() {
     const subscription = listen("sync-progress", (event) => {
       const progress = coerceSyncProgress(event.payload);
       if (progress?.operation === "initial_pull" && remoteOpenRunningRef.current) {
-        setInitialPullProgress(progress);
+        workspaceSyncProgress.set(progress);
       } else if (progress?.operation === "sync" && !remoteOpenRunningRef.current) {
         workspaceSyncProgress.set({ ...progress, showCount: event.payload.show_count === true });
       }
@@ -4326,7 +4293,7 @@ export default function App() {
         || event.isComposing || event.key.toLowerCase() !== "k"
       ) return;
       event.preventDefault();
-      if (!modal && !event.repeat) {
+      if (!modal && !event.repeat && !manualSyncRunningRef.current) {
         setMenuOpen(false);
         setModal({ type: "search" });
       }
@@ -4358,7 +4325,11 @@ export default function App() {
     !remoteLocalState.parentPath ||
     !remoteLocalState.folderName.trim();
   const syncConflicts = syncStatus?.conflicts ?? [];
-  const syncIndicator = workspace ? (
+  const openingRemote = busyAction === "open-remote";
+  const syncOverlay = openingRemote || foregroundSync === "manual" ? (
+    <SyncProgressOverlay store={workspaceSyncProgress} openingRemote={openingRemote} />
+  ) : null;
+  const syncIndicator = workspace && !syncOverlay ? (
     <WorkspaceSyncIndicator store={workspaceSyncProgress} foregroundSync={foregroundSync} />
   ) : null;
 
@@ -4377,7 +4348,7 @@ export default function App() {
           <span className="splash-activity" aria-hidden="true" />
         </section>
         {syncIndicator && <div className="workspace-notifications">{syncIndicator}</div>}
-        {renderSyncProgressOverlay()}
+        {syncOverlay}
       </main>
     );
   }
@@ -4540,7 +4511,7 @@ export default function App() {
       <WorkspaceContext.Provider value={workspace.root_path}>
         <NoteNavigationContext.Provider value={noteNavigation}>
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
-          <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
+          <div className="workspace-layout" inert={syncOverlay || modal?.type === "reset_diary_pin" ? "" : undefined}>
           <div className={`workspace-corner-controls${showDesktopWindowControls ? " workspace-corner-controls--native" : ""}${aiChat.isOpen ? " workspace-corner-controls--chat-open" : ""}`}>
             {renderWindowControls({ showWorkspaceControls: false, showAiToggle: !aiChat.isOpen })}
           </div>
@@ -5500,7 +5471,7 @@ export default function App() {
           {isKeyboardVisible && !aiChat.isOpen && !diaryPrivacy.request && modal?.type !== "reset_diary_pin" && (
             <MobileKeyboardBar keyboardHeight={keyboardHeight} />
           )}
-          {renderSyncProgressOverlay()}
+          {syncOverlay}
         </main>
         </NoteNavigationContext.Provider>
       </WorkspaceContext.Provider>
@@ -5655,7 +5626,7 @@ export default function App() {
           </>
         )}
       </section>
-      {renderSyncProgressOverlay()}
+      {syncOverlay}
     </main>
   );
 }

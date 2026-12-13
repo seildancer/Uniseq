@@ -173,6 +173,7 @@ button:disabled {
 
 .progress-card {
   width: min(460px, 100%);
+  min-width: 0;
   padding: 20px;
   border: 1px solid var(--line);
   border-radius: 18px;
@@ -184,6 +185,7 @@ button:disabled {
   display: grid;
   gap: 6px;
   margin-bottom: 14px;
+  overflow-wrap: anywhere;
 }
 
 .progress-card-copy strong {
