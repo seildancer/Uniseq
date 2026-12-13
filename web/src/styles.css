@@ -822,7 +822,8 @@ h2 {
   position: relative;
 }
 
-.section-heading .stream-add-btn {
+.section-heading .stream-add-btn,
+.section-heading .stream-calendar-toggle {
   position: absolute;
   right: 0;
   top: 50%;
@@ -1414,7 +1415,8 @@ h2 {
   background: var(--selected);
 }
 
-.stream-add-btn {
+.stream-add-btn,
+.stream-calendar-toggle {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -1431,7 +1433,8 @@ h2 {
   transition: background-color 100ms ease, color 100ms ease;
 }
 
-.stream-add-btn:hover {
+.stream-add-btn:hover,
+.stream-calendar-toggle:is(:hover, :focus-visible, [aria-expanded="true"]) {
   background: var(--hover);
   color: var(--ink);
 }
@@ -3849,8 +3852,33 @@ code {
     filter var(--workspace-sidebar-motion-duration) var(--workspace-sidebar-motion-easing);
 }
 
+.workspace-body--mobile .sidebar-content {
+  overflow-y: auto;
+}
+
+/* Let the sidebar scroll before a tall stream list squeezes Pages out. */
+.workspace-body--mobile .sidebar-section--pages {
+  min-height: min(12rem, 100%);
+}
+
 .workspace-body--mobile .sidebar-section .section-heading {
+  position: relative;
   background: transparent;
+}
+
+.workspace-body--mobile .section-heading :is(.stream-add-btn, .stream-calendar-toggle) {
+  right: -10px;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 8px solid transparent;
+  background-clip: padding-box;
+  border-radius: 14px;
+}
+
+.workspace-body--mobile .section-heading .stream-calendar-toggle {
+  right: 34px;
 }
 
 .workspace-body--mobile > .workspace-sidebar:not(.workspace-sidebar--collapsed) .workspace-sidebar-surface,

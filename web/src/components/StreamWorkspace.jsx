@@ -58,6 +58,7 @@ export default function StreamWorkspace({
   const dragLongPressTimerRef = useRef(null);
   const suppressStreamClickRef = useRef(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [calendarExpanded, setCalendarExpanded] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [streamMenuOpenFor, setStreamMenuOpenFor] = useState(null);
   const [deleteConfirmStream, setDeleteConfirmStream] = useState(null);
@@ -174,6 +175,7 @@ export default function StreamWorkspace({
   }
 
   function handleCalendarSelect(dateName) {
+    setCalendarExpanded(false);
     const nextSelection = selectionForCalendarDate(streamSelection, dateName);
     if (nextSelection.kind === "stream_single") {
       onSelectStreamSingle(nextSelection.streamName, nextSelection.dateName);
@@ -386,6 +388,14 @@ export default function StreamWorkspace({
     };
   }, [orderedStreamNames, streamDragState]);
 
+  const calendar = (
+    <SidebarCalendar
+      selectedDate={selectedStreamDate}
+      streamPagesByDate={streamPagesByDate}
+      onSelectDate={handleCalendarSelect}
+    />
+  );
+
   return (
     <>
       <aside
@@ -407,6 +417,21 @@ export default function StreamWorkspace({
                 >
                   Streams
                 </button>
+                {isMobile && (
+                  <button
+                    type="button"
+                    className="stream-calendar-toggle"
+                    aria-label="Calendar"
+                    aria-controls="stream-calendar"
+                    aria-expanded={calendarExpanded}
+                    onClick={() => setCalendarExpanded((open) => !open)}
+                  >
+                    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
+                      <rect x="1.5" y="3" width="13" height="11.5" rx="2" />
+                      <path d="M5 1.5v3m6-3v3M2 7h12M5 10h1" />
+                    </svg>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="stream-add-btn"
@@ -418,6 +443,12 @@ export default function StreamWorkspace({
                   </svg>
                 </button>
               </div>
+
+              {isMobile && (
+                <div id="stream-calendar" hidden={!calendarExpanded}>
+                  {calendarExpanded && calendar}
+                </div>
+              )}
 
             <div className="sidebar-section-scroll">
               {orderedStreamNames.length > 0 ? (
@@ -576,11 +607,7 @@ export default function StreamWorkspace({
                 </form>
               ) : null}
 
-              <SidebarCalendar
-                selectedDate={selectedStreamDate}
-                streamPagesByDate={streamPagesByDate}
-                onSelectDate={handleCalendarSelect}
-              />
+              {!isMobile && calendar}
             </div>
           </div>
           {pageSidebarContent}
