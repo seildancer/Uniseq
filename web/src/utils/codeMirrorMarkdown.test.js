@@ -86,12 +86,15 @@ function editor(doc) {
   return view;
 }
 
+function pressEnter(view) {
+  return noteMarkdownKeymap.some(({ key, run }) => key === "Enter" && run?.(view));
+}
+
 test("three plain Enter key commands leave exactly three source line endings", () => {
   const view = editor("A");
   view.dispatch({ selection: { anchor: 1 } });
   for (let index = 0; index < 3; index += 1) {
-    const handled = noteMarkdownKeymap.some(({ key, run }) => key === "Enter" && run?.(view));
-    assert.ok(handled);
+    assert.ok(pressEnter(view));
   }
   view.dispatch({ changes: { from: view.state.doc.length, insert: "B" } });
   assert.equal(readMarkdown(view.state), "A\n\n\nB");
@@ -106,6 +109,63 @@ test("indent and dedent move the entire bullet subtree", () => {
   assert.equal(readMarkdown(view.state), "- A\n  - Parent\n    - Child\n- Next");
   assert.equal(tab.shift(view), true);
   assert.equal(readMarkdown(view.state), source);
+});
+
+test("Shift+Tab and the toolbar outdent a new bullet after an indented list in prose", () => {
+  const tab = noteMarkdownKeymap.find(({ key }) => key === "Tab");
+  for (const dedent of [tab.shift, dedentNote]) {
+    const source = "일반 문장\n  - 첫 항목";
+    const view = editor(source);
+    view.dispatch({ selection: { anchor: source.length } });
+    assert.ok(pressEnter(view));
+    assert.equal(readMarkdown(view.state), source + "\n  - ");
+    assert.equal(dedent(view), true);
+    assert.equal(readMarkdown(view.state), source + "\n- ");
+    assert.equal(view.state.selection.main.head, view.state.doc.length);
+    assert.equal(undo(view), true);
+    assert.equal(readMarkdown(view.state), source + "\n  - ");
+  }
+});
+
+test("outdenting a newly continued empty top-level bullet returns to prose", () => {
+  const source = "Text\n- Item";
+  const view = editor(source);
+  view.dispatch({ selection: { anchor: source.length } });
+  assert.ok(pressEnter(view));
+  assert.equal(dedentNote(view), true);
+  assert.equal(readMarkdown(view.state), source + "\n");
+  assert.equal(undo(view), true);
+  assert.equal(readMarkdown(view.state), source + "\n- ");
+});
+
+test("outdent preserves a written root item and an empty parent with children", () => {
+  for (const [before, after] of [["- First\n- Written", ""], ["- First\n- ", "\n  - Child"]]) {
+    const view = editor(before + after);
+    view.dispatch({ selection: { anchor: before.length } });
+    assert.equal(dedentNote(view), false);
+    assert.equal(readMarkdown(view.state), before + after);
+  }
+});
+
+test("Shift+Tab removes indentation on a continuation without moving its list", () => {
+  const source = "- Parent\n  - Child\n    Paragraph";
+  const view = editor(source);
+  view.dispatch({ selection: { anchor: source.length } });
+  const tab = noteMarkdownKeymap.find(({ key }) => key === "Tab");
+  assert.equal(tab.shift(view), true);
+  assert.equal(readMarkdown(view.state), "- Parent\n  - Child\n  Paragraph");
+});
+
+test("outdent aligns actual markers and keeps the subtree, siblings and following prose intact", () => {
+  const source = "Text\n  - First\n  - Second\n    - Child\n  - Third\n\nAfter";
+  const view = editor(source);
+  view.dispatch({ selection: { anchor: source.indexOf("Second") } });
+  assert.equal(indentNote(view), true);
+  assert.equal(readMarkdown(view.state), "Text\n  - First\n    - Second\n      - Child\n  - Third\n\nAfter");
+  assert.equal(dedentNote(view), true);
+  assert.equal(readMarkdown(view.state), source);
+  assert.equal(dedentNote(view), true);
+  assert.equal(readMarkdown(view.state), "Text\n  - First\n- Second\n  - Child\n  - Third\n\nAfter");
 });
 
 test("toolbar indentation adjusts ordinary text while Tab remains available for focus navigation", () => {

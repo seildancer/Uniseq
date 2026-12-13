@@ -30,6 +30,7 @@ function listContentColumn(state, item) {
 
 function changeIndent(view, command, allowPlainText = false) {
   const { state } = view;
+  if (state.readOnly) return false;
   const { head } = state.selection.main;
   const line = state.doc.lineAt(head);
   const firstNonSpace = line.from + line.text.search(/\S|$/);
@@ -37,17 +38,35 @@ function changeIndent(view, command, allowPlainText = false) {
     ? listItemAt(state, firstNonSpace, 1)
     : listItemAt(state, head);
   // An indented paragraph can parse as a continuation of the preceding list item.
-  // Toolbar commands on continuation lines adjust the selected text directly.
-  if (!item || (allowPlainText && item.from < line.from)) {
-    return allowPlainText && command(view);
+  // Shift+Tab can remove its indentation without moving the surrounding list.
+  const canEditLine = allowPlainText || (command === indentLess && firstNonSpace > line.from);
+  if (!item || (canEditLine && item.from < line.from)) {
+    return canEditLine && command(view);
   }
-  const nestingItem = command === indentMore ? item.prevSibling : item.parent?.parent;
-  if (nestingItem?.name !== "ListItem") return false;
 
-  const itemColumn = columnAt(state, item.from);
-  const width = command === indentMore
-    ? listContentColumn(state, nestingItem) - itemColumn
-    : itemColumn - columnAt(state, nestingItem.from);
+  // ListItem can include leading whitespace, even for a top-level item after prose.
+  const marker = item.getChild("ListMark");
+  const itemColumn = columnAt(state, marker.from);
+  let width;
+  if (command === indentMore) {
+    if (item.prevSibling?.name !== "ListItem") return false;
+    width = listContentColumn(state, item.prevSibling) - itemColumn;
+  } else {
+    const parent = item.parent?.parent;
+    if (parent?.name === "ListItem") {
+      width = itemColumn - columnAt(state, parent.getChild("ListMark").from);
+    } else if (marker.from === firstNonSpace && itemColumn > 0) {
+      width = itemColumn;
+    } else {
+      // Exit an empty continued list without removing a written item or its children.
+      const emptyContinuation = item.prevSibling?.name === "ListItem"
+        && marker.from === line.from && item.to === line.to
+        && state.selection.main.empty && head === line.to && !state.sliceDoc(marker.to, head).trim();
+      if (!emptyContinuation) return false;
+      view.dispatch({ changes: { from: line.from, to: head }, userEvent: "input.indent" });
+      return true;
+    }
+  }
   if (width <= 0) return false;
 
   const selection = state.selection;
