@@ -272,7 +272,10 @@ export default function StreamView({
 
   function syncVisibleColumn() {
     const list = dayListRef.current;
-    setVisibleColumn(list.scrollLeft > (list.scrollWidth - list.clientWidth) / 2 ? 1 : 0);
+    const distance = list.scrollWidth - list.clientWidth;
+    const progress = distance > 0 ? Math.max(0, Math.min(1, list.scrollLeft / distance)) : 0;
+    list.style.setProperty("--stream-column-progress", String(progress));
+    setVisibleColumn(progress > 0.5 ? 1 : 0);
   }
 
   function handleEditorFocusChange(focused, dateName, streamName, existingPageId) {

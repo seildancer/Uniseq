@@ -2509,6 +2509,9 @@ h2 {
     top: auto;
     left: 0;
     width: fit-content;
+    max-width: 100cqi;
+    /* Mirror the cards' horizontal scroll within the visible column. */
+    transform: translateX(calc((100cqi - 100%) * var(--stream-column-progress, 0)));
   }
 
   .stream-dual-panel {
