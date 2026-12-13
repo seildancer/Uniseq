@@ -952,7 +952,12 @@ h2 {
   color: var(--ink);
 }
 
-.window-control-button--active:is(:hover, :focus-visible) {
+.window-control-button--active .window-control-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.window-control-button--active:hover {
   background: color-mix(in srgb, var(--ai-chat-surface) 95%, black);
 }
 
@@ -4226,8 +4231,8 @@ code {
 
 .workspace-corner-controls {
   position: absolute;
-  top: 0;
-  right: var(--workspace-corner-gutter);
+  top: env(safe-area-inset-top, 0px);
+  right: calc(var(--workspace-corner-gutter) + env(safe-area-inset-right, 0px));
   height: var(--workspace-corner-height);
   display: flex;
   z-index: 20;
@@ -4243,7 +4248,7 @@ code {
 }
 
 .editor-panel-chrome--reserve-corner {
-  padding-right: var(--workspace-corner-width);
+  padding-right: calc(var(--workspace-corner-width) + env(safe-area-inset-right, 0px));
 }
 
 @media (max-width: 720px) {
@@ -4251,10 +4256,6 @@ code {
     --workspace-corner-height: 56px;
     --workspace-corner-button: 44px;
     --workspace-corner-gutter: 8px;
-  }
-
-  .workspace-corner-controls {
-    top: env(safe-area-inset-top, 0px);
   }
 
   .workspace-corner-controls:not(.workspace-corner-controls--native) .window-controls {
@@ -4346,9 +4347,6 @@ code {
 }
 .workspace-corner-controls--native .window-control-button[aria-label="Minimize window"] {
   position: relative;
-}
-.workspace-layout:has(.workspace-corner-controls--native) {
-  --native-controls-width: calc(3 * var(--workspace-corner-button));
 }
 @media (max-width: 520px) {
   .window-control-button-label, .note-navigation button:disabled { display: none; }

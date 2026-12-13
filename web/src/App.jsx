@@ -984,6 +984,8 @@ export default function App() {
   const [editorRenameValue, setEditorRenameValue] = useState("");
   const [moveTarget, setMoveTarget] = useState("");
   const [dragState, setDragState] = useState(null);
+  const [aiChatView, setAiChatView] = useState("chat");
+  const [aiSourcePhase, setAiSourcePhase] = useState("closed");
   const [aiSplitRequested, setAiSplitRequested] = useState(false);
   const [aiWorkspaceWidth, setAiWorkspaceWidth] = useState(0);
   const [aiPreferredWidth, setAiPreferredWidth] = useState(() => {
@@ -1427,6 +1429,12 @@ export default function App() {
     setAiChat((current) => ({ ...current, isOpen: false }));
   }
 
+  function handleAiChatBack() {
+    if (aiChatView !== "chat") setAiChatView("chat");
+    else if (aiSourcePhase === "open") setAiSourcePhase("closing");
+    else handleCloseAiChat();
+  }
+
   function handleSetSidebarCollapsed(collapsed) {
     setSidebarCollapsed(collapsed);
     if (collapsed) setMenuOpen(false);
@@ -1529,6 +1537,8 @@ export default function App() {
   }, [chatLocked, aiChat.sending, aiChat.requestReady]);
 
   async function handleOpenAiChat() {
+    setAiChatView("chat");
+    setAiSourcePhase("closed");
     if (isMobile) handleSetSidebarCollapsed(true);
     if (isMobile && (aiChat.contextSpec || aiChat.sessionId)) {
       setAiChat((current) => ({ ...current, isOpen: true }));
@@ -1782,6 +1792,9 @@ export default function App() {
   } = {}) {
     const canNavigateBack = selectionHistoryState.index > 0;
     const canNavigateForward = selectionHistoryState.index < selectionHistoryState.entries.length - 1;
+    const aiToggleLabel = !aiChat.isOpen
+      ? "Open AI chat"
+      : aiChatView !== "chat" || aiSourcePhase === "open" ? "Back to chat" : "Back to notes";
 
     return (
       <div className="window-controls" data-no-window-drag="true">
@@ -1838,11 +1851,12 @@ export default function App() {
           <button
             className={`window-control-button${aiChat.isOpen ? " window-control-button--active" : ""}`}
             type="button"
-            aria-label={aiChat.isOpen ? "Close AI chat" : "Open AI chat"}
-            title={aiChat.isOpen ? "Back to notes" : "Open AI chat"}
+            aria-label={aiToggleLabel}
+            title={aiToggleLabel}
+            data-chat-back={aiChat.isOpen ? "" : undefined}
             aria-expanded={aiChat.isOpen}
             aria-controls={aiChat.isOpen ? "ai-chat-panel" : undefined}
-            onClick={() => aiChat.isOpen ? handleCloseAiChat() : void handleOpenAiChat()}
+            onClick={() => aiChat.isOpen ? handleAiChatBack() : void handleOpenAiChat()}
           >
             <WindowAiIcon open={aiChat.isOpen} />
           </button>
@@ -4513,7 +4527,7 @@ export default function App() {
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
           <div className="workspace-layout" inert={syncOverlay || modal?.type === "reset_diary_pin" ? "" : undefined}>
           <div className={`workspace-corner-controls${showDesktopWindowControls ? " workspace-corner-controls--native" : ""}${aiChat.isOpen ? " workspace-corner-controls--chat-open" : ""}`}>
-            {renderWindowControls({ showWorkspaceControls: false, showAiToggle: !aiChat.isOpen })}
+            {renderWindowControls({ showWorkspaceControls: false, showAiToggle: true })}
           </div>
           <section className="workspace-shell">
             <div className={`workspace-notifications${isKeyboardVisible ? " workspace-notifications--keyboard-visible" : ""}`}>
@@ -4816,6 +4830,10 @@ export default function App() {
                   key={workspace.root_path}
                   isOpen={aiChat.isOpen}
                   isMobile={isMobile}
+                  view={aiChatView}
+                  setView={setAiChatView}
+                  sourcePhase={aiSourcePhase}
+                  setSourcePhase={setAiSourcePhase}
                   contextSpec={aiChat.contextSpec}
                   openingContextSpec={buildAiChatContextSpec(selection, dualStreamNames)}
                   streamNames={orderedStreamNames}
@@ -4860,7 +4878,7 @@ export default function App() {
                   historyState={aiHistoryState}
                   onRefreshHistory={() => void refreshAiChatSessions()}
                   onRefreshModels={() => setAiModelRefresh((count) => count + 1)}
-                  onClose={handleCloseAiChat}
+                  onBack={handleAiChatBack}
                   onNewChat={(scope, preserveDraft) => void handleNewAiChat(scope, preserveDraft)}
                   onNewPrivateChat={(scope, preserveDraft) => void handleNewPrivateAiChat(scope, preserveDraft)}
                   onSelectSession={(sessionId) => void handleSelectAiChatSession(sessionId)}

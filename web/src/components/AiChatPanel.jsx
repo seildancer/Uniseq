@@ -34,7 +34,6 @@ const ICON_PATHS = {
   split: "M3 4h14v12H3zM11 4v12",
   key: "M12 3a4 4 0 1 1-2.9 6.8L4 15.9V18H2v-4l6.9-6.9A4 4 0 0 1 12 3Z",
   plus: "M10 4v12M4 10h12",
-  back: "m11 5-5 5 5 5M6 10h10",
   history: "M3 6v4h4M3.6 10a6.5 6.5 0 1 1 1.8 4.5M10 6v4l3 2",
   send: "M10 16V4M5 9l5-5 5 5",
   stop: "M6 6h8v8H6z",
@@ -334,6 +333,10 @@ export default function AiChatPanel({
   locked,
   isOpen,
   isMobile,
+  view,
+  setView,
+  sourcePhase,
+  setSourcePhase,
   isPrivate,
   sessions = [],
   activeSessionId,
@@ -368,7 +371,7 @@ export default function AiChatPanel({
   historyState,
   onRefreshHistory,
   onRefreshModels,
-  onClose,
+  onBack,
   onNewChat,
   onNewPrivateChat,
   onSelectSession,
@@ -390,17 +393,14 @@ export default function AiChatPanel({
   const followRef = useRef(true);
   const headingRef = useRef(null);
   const previousActionRef = useRef(null);
-  const [view, setView] = useState("chat");
-  const [sourcePhase, setSourcePhase] = useState("closed");
   const [showLatest, setShowLatest] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const newThread = messages.length === 0;
   const needsSetup = view === "chat" && !apiKey && newThread;
   const lockedHistory = locked && !newThread;
-  const pickingSource = sourcePhase === "open";
   useEffect(() => {
     if (!isOpen || !newThread || view !== "chat") setSourcePhase("closed");
-  }, [isOpen, newThread, view]);
+  }, [isOpen, newThread, view, setSourcePhase]);
   const { requestUnlock, request } = diaryPrivacy;
   const pinRequest = request?.anchor === "ai-chat" ? request : null;
   const dismissedPin = useRef(false);
@@ -431,11 +431,6 @@ export default function AiChatPanel({
 
   function returnToChat() {
     setView("chat");
-  }
-  function goBack() {
-    if (view !== "chat") returnToChat();
-    else if (pickingSource) setSourcePhase("closing");
-    else onClose();
   }
   function newChat(
     privateMode = isPrivate,
@@ -509,16 +504,16 @@ export default function AiChatPanel({
     if (!isOpen) return;
     function keyDown(event) {
       if (event.target.closest?.("dialog")) return;
-      if (!isMobile && !dialogRef.current?.contains(event.target)) return;
+      if (!isMobile && !dialogRef.current?.contains(event.target) && !event.target.closest?.("[data-chat-back]")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        goBack();
+        onBack();
       }
     }
     document.addEventListener("keydown", keyDown, true);
     return () => document.removeEventListener("keydown", keyDown, true);
-  }, [isOpen, view, pickingSource, onClose, isMobile]);
+  }, [isOpen, onBack, isMobile]);
 
   return (
     <div
@@ -541,23 +536,11 @@ export default function AiChatPanel({
         aria-labelledby={view !== "chat" ? "ai-chat-title" : undefined}
       >
         <header className="ai-chat-header" onMouseDown={onWindowDrag}>
-          {view === "chat" && (
-            <IconButton
-              icon="back"
-              label={pickingSource ? "Back to chat" : "Back to notes"}
-              data-chat-back=""
-              onClick={goBack}
-            />
-          )}
-          {view !== "chat" && (
-            <>
-              <IconButton icon="back" label="Back to chat" onClick={returnToChat} />
-              <h1 id="ai-chat-title" ref={headingRef} tabIndex={-1}>
-                {view === "history" ? "Conversations" : "Connection"}
-              </h1>
-            </>
-          )}
-          {view === "chat" && (
+          {view !== "chat" ? (
+            <h1 id="ai-chat-title" ref={headingRef} tabIndex={-1}>
+              {view === "history" ? "Conversations" : "Connection"}
+            </h1>
+          ) : (
             <nav className="ai-chat-toolbar" aria-label="Chat controls">
               {!newThread && <IconButton icon="plus" label="New chat" disabled={busy} onClick={() => newChat(false)} />}
               {(!needsSetup || sessions.length > 0 || historyState === "error") &&
