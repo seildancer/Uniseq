@@ -10,7 +10,7 @@ import {
   createClosedAiChatState,
   applyOpenedAiChatSession,
   applyLoadedAiChatSession,
-  applySyncedAiChatSession,
+  markChatChanged,
   linkNoteCitations,
   sourceSelection,
   buildAiChatContextSpec,
@@ -24,32 +24,17 @@ import {
   shouldStartAiChatForSelection,
 } from "./aiChat.js";
 
-test("synced chats keep drafts and scope, and never replace a private or running chat", () => {
-  const current = {
-    ...createClosedAiChatState(),
-    sessionId: "chat", draft: "unfinished", retryMessage: "retry",
-    contextSpec: { kind: "page", page_id: "pages:Old" },
-  };
-  const remote = {
-    session_id: "chat", title: "From laptop", messages: [{ role: "assistant", content: "Hi [1]" }],
-    context_spec: { kind: "stream_single", stream_name: "work" },
-    sources: [{ page_id: "stream:work/2026_05_20" }],
-  };
-  const updated = applySyncedAiChatSession(current, "chat", remote);
-  assert.equal(updated.draft, "unfinished");
-  assert.equal(updated.isOpen, false);
-  assert.deepEqual(updated.messages, remote.messages);
-  assert.deepEqual(updated.sources, remote.sources);
-  assert.deepEqual(updated.contextSpec, remote.context_spec);
-  const deleted = applySyncedAiChatSession(updated, "chat", null);
-  assert.equal(deleted.sessionId, "");
-  assert.equal(deleted.draft, "unfinished");
-  assert.deepEqual(deleted.sources, []);
-  assert.deepEqual(deleted.messages, []);
-  for (const change of [{ isPrivate: true }, { sending: true }, { loadingSession: true }, { sessionId: "elsewhere" }]) {
-    const other = { ...current, ...change };
-    assert.equal(applySyncedAiChatSession(other, "chat", remote), other);
-  }
+test("sync leaves the current transcript and draft alone until explicit reload", () => {
+  const current = { sessionId: "chat", draft: "unfinished", messages: [], sending: true };
+  assert.equal(markChatChanged(current, "other"), current);
+  const privateChat = { ...current, isPrivate: true };
+  assert.equal(markChatChanged(privateChat, "chat"), privateChat);
+  const changed = markChatChanged(current, "chat");
+  assert.deepEqual(changed, { ...current, needsReload: true });
+  const session = { session_id: "chat", messages: [{ role: "assistant", content: "Hi" }] };
+  const loaded = applyLoadedAiChatSession(session, changed, false);
+  assert.equal(loaded.needsReload, false);
+  assert.deepEqual(loaded.messages, session.messages);
 });
 
 test("citations require a known source, leave links, wiki syntax and code alone", () => {
@@ -58,12 +43,20 @@ test("citations require a known source, leave links, wiki syntax and code alone"
     children: [text("Result [1] [2] [400] [[2]] [0]"),
       ...["a", "code", "pre", "button"].map((tagName) => ({ tagName, children: [text("[1]")] }))],
   };
-  linkNoteCitations(tree, [{ page_id: "pages:A" }, { page_id: "pages:B" }]);
+  linkNoteCitations(tree, { 1: { page_id: "pages:A" }, 2: { page_id: "pages:B" } });
   assert.deepEqual(tree.children.filter((n) => n.properties).map((n) => n.properties.sourceNumber), [1, 2]);
   for (const node of tree.children.slice(-4)) assert.deepEqual(node.children, [text("[1]")]);
   const legacy = { children: [text("[1]")] };
-  linkNoteCitations(legacy, []);
+  linkNoteCitations(legacy, {});
   assert.deepEqual(legacy.children, [text("[1]")]);
+});
+
+test("each reply links only its own sparse citation numbers", () => {
+  for (const number of [1, 400]) {
+    const tree = { children: [{ type: "text", value: "[1] [400]" }] };
+    linkNoteCitations(tree, { [number]: { page_id: "pages:A" } });
+    assert.deepEqual(tree.children.filter((n) => n.properties).map((n) => n.properties.sourceNumber), [number]);
+  }
 });
 
 test("citation selection checks the live note and accounts for Unicode and CRLF", () => {

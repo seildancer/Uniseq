@@ -72,11 +72,10 @@ impl SyncProvider for TestRemote {
 
 fn chat() -> PersistedAiChatSession {
     PersistedAiChatSession {
-        sources: Vec::new(),
+        legacy_sources: Vec::new(),
         context_spec: AiChatContextSpecDto::Page {
             page_id: "pages:Design".into(),
         },
-        system_prompt: "Original scoped notes".into(),
         last_memory_checkpoint_message_index: 0,
         session_id: "chat".into(),
         title: "Design".into(),
@@ -145,14 +144,17 @@ fn new_device_restores_scoped_chat_with_sources_memory_and_workspace_files() {
         4000,
     )
     .unwrap();
-    saved.system_prompt = prepared.system_prompt;
-    saved.sources = prepared.sources;
-    assert_eq!(saved.sources.len(), 2);
+    assert_eq!(prepared.sources.len(), 2);
     saved.messages.push(AiChatMessageDto {
+        citations: crate::ai_sources::cited("Decided [2]", &prepared.sources),
         role: "assistant".into(),
         content: "Decided [2]".into(),
     });
+    assert_eq!(saved.messages[1].citations.len(), 1);
+    assert_eq!(saved.messages[1].citations[&2], prepared.sources[1]);
     write_ai_chat_session(&a, &saved).unwrap();
+    let json = fs::read_to_string(a.join("uniseq/ai/sessions/chat.json")).unwrap();
+    assert!(!json.contains("system_prompt") && !json.contains("- Project"));
     write_ai_chat_memory(&a, "Workspace context").unwrap();
     sync_once_with_progress(&a, &remote, |_| {}).unwrap();
     let files = remote.list().unwrap();
@@ -193,9 +195,64 @@ fn new_device_restores_scoped_chat_with_sources_memory_and_workspace_files() {
 
 fn message(content: &str) -> AiChatMessageDto {
     AiChatMessageDto {
+        citations: BTreeMap::new(),
         content: content.to_owned(),
         role: "user".into(),
     }
+}
+
+#[test]
+fn legacy_chat_migrates_citations_and_rebuilds_scope_after_reordering() {
+    let root = unique_temp_dir("live-scope");
+    let path = "uniseq/ai/sessions/chat.json";
+    let mut original = chat();
+    let prepare = |scope| {
+        crate::build_ai_chat_session(
+            &uniseq_backend::WorkspaceSession::open(&root).unwrap(),
+            scope,
+            4000,
+        )
+        .unwrap()
+    };
+    crate::write_workspace_file(&root, "pages/Design.md", "- First\n- Second");
+    let old = prepare(&original.context_spec);
+    original.messages.push(AiChatMessageDto {
+        role: "assistant".into(),
+        content: "Answer [1] [1] [0] [999] [[2]]".into(),
+        citations: BTreeMap::new(),
+    });
+    let mut json = serde_json::to_value(&original).unwrap();
+    json["system_prompt"] = old.system_prompt.into();
+    json["sources"] = serde_json::to_value(&old.sources).unwrap();
+    crate::write_workspace_file(&root, path, &json.to_string());
+    let mut loaded = read_ai_chat_session(&root, "chat").unwrap();
+    assert_eq!(loaded.messages[1].citations.len(), 1);
+    assert_eq!(loaded.messages[1].citations[&1], old.sources[0]);
+    crate::write_workspace_file(&root, "pages/Design.md", "- New\n- First");
+    let next = prepare(&loaded.context_spec);
+    assert!(next.system_prompt.contains("[1] - New"));
+    assert!(!next.system_prompt.contains("- Second"));
+    check_ai_session_before_append(&root, &mut loaded, false).unwrap();
+    loaded.messages.push(AiChatMessageDto {
+        role: "assistant".into(),
+        content: "Updated [1]".into(),
+        citations: crate::ai_sources::cited("Updated [1]", &next.sources),
+    });
+    write_ai_chat_session(&root, &loaded).unwrap();
+    let stored = fs::read_to_string(root.join(path)).unwrap();
+    for forbidden in [
+        "system_prompt",
+        "\"sources\"",
+        "- New",
+        "- First",
+        "- Second",
+    ] {
+        assert!(!stored.contains(forbidden));
+    }
+    let saved = read_ai_chat_session(&root, "chat").unwrap();
+    assert_eq!(saved.messages[1].citations[&1], next.sources[1]);
+    assert_eq!(saved.messages[2].citations[&1], next.sources[0]);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -285,6 +342,7 @@ fn unscoped_archives_sync_verbatim_but_never_replace_active_chats_silently() {
     );
     // An explicit choice to keep both must preserve unknown fields in the copy.
     resolve_conflict(
+        &Mutex::new(()),
         &a,
         &remote,
         path,
@@ -363,12 +421,13 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     let detail = conflict_detail(&b, &remote, path).unwrap();
     assert!(detail.local_content.contains("offline B"));
     assert!(detail.remote_content.contains("offline A"));
-    assert!(!detail.local_content.contains(&first.system_prompt));
+    assert!(!detail.local_content.contains("context_spec"));
     assert!(!detail.local_invalid && !detail.remote_invalid);
     let mut stale = detail.expected.clone();
     stale.remote_version = None;
     assert!(
         resolve_conflict(
+            &Mutex::new(()),
             &b,
             &remote,
             path,
@@ -378,6 +437,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
         .is_err()
     );
     resolve_conflict(
+        &Mutex::new(()),
         &b,
         &remote,
         path,
@@ -410,6 +470,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     assert!(conflict.conflicts[0].local_hash.is_none());
     assert_eq!(
         resolve_conflict(
+            &Mutex::new(()),
             &b,
             &remote,
             path,
@@ -427,6 +488,7 @@ fn divergent_chats_can_be_kept_and_both_delete_edit_orders_require_resolution() 
     assert_eq!(conflict.conflicts.len(), 1);
     assert!(conflict.conflicts[0].remote_version.is_none());
     resolve_conflict(
+        &Mutex::new(()),
         &a,
         &remote,
         path,
@@ -495,6 +557,7 @@ fn invalid_incoming_history_cannot_overwrite_a_readable_session() {
     );
     assert!(
         resolve_conflict(
+            &Mutex::new(()),
             &root,
             &remote,
             path,
@@ -504,6 +567,7 @@ fn invalid_incoming_history_cannot_overwrite_a_readable_session() {
         .is_err()
     );
     resolve_conflict(
+        &Mutex::new(()),
         &root,
         &remote,
         path,
@@ -519,6 +583,7 @@ fn invalid_incoming_history_cannot_overwrite_a_readable_session() {
     assert!(conflict_detail(&root, &remote, path).unwrap().local_invalid);
     assert!(
         resolve_conflict(
+            &Mutex::new(()),
             &root,
             &remote,
             path,
@@ -528,6 +593,7 @@ fn invalid_incoming_history_cannot_overwrite_a_readable_session() {
         .is_err()
     );
     resolve_conflict(
+        &Mutex::new(()),
         &root,
         &remote,
         path,

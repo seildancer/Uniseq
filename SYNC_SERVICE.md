@@ -249,7 +249,7 @@ Reject paths containing empty segments, `.`, `..`, or backslashes.
 
 The service should store and sync all normal workspace files. The client intentionally does not sync local runtime state such as `uniseq/sync-state.json`, page transaction folders, or temporary transaction files.
 
-The client also skips `uniseq/ai/.cache/` on upload and download. Regular chat JSON includes the selected note snapshot and optional citation metadata. The service treats these files as opaque bytes. Private chats have no workspace file.
+The client also skips `uniseq/ai/.cache/` on upload and download. Regular chat JSON stores the selected scope and messages. Each reply may contain a sparse `citations` map from citation number to page ID and passage fingerprint. The client rebuilds the prompt from current notes on each request. Older scoped files with `system_prompt` and optional session-wide `sources` are read for compatibility and converted when the chat is next saved. The service treats these files as opaque bytes. Private chats have no workspace file.
 
 Earlier experimental conversations without a saved scope sync as archives. The scoped chat UI cannot resume those conversations. An archive cannot automatically overwrite a scoped chat with the same ID.
 

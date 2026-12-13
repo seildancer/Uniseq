@@ -1,3 +1,8 @@
+mod ai;
+use ai::{
+    ai_session_id, invalid_chat, local_ai_cache, parse_ai_session, record_invalid_chat,
+    reject_incoming_chat,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::hash::Hasher;
@@ -1862,19 +1867,7 @@ pub fn conflict_detail(
             return (String::new(), false);
         };
         if let Some(id) = ai_session_id(path) {
-            // Present the conversation, not the entire snapshot of the user's notes.
-            let Some(chat) = parse_ai_session(id, bytes) else {
-                return ("Unreadable or incompatible conversation".into(), true);
-            };
-            let mut text = if chat.archived {
-                format!("{} (archived)", chat.title)
-            } else {
-                chat.title
-            };
-            for message in chat.messages {
-                text.push_str(&format!("\n\n{}\n{}", message.role, message.content));
-            }
-            return (text, false);
+            return ai::preview(id, bytes);
         }
         (String::from_utf8_lossy(bytes).into_owned(), false)
     };
@@ -1893,6 +1886,7 @@ pub fn conflict_detail(
 }
 
 pub fn resolve_conflict(
+    history: &Mutex<()>,
     root: &Path,
     provider: &dyn SyncProvider,
     path: &str,
@@ -1909,14 +1903,26 @@ pub fn resolve_conflict(
     let using_remote = !matches!(resolution, SyncConflictResolution::UseLocal);
     let keeping_both = matches!(resolution, SyncConflictResolution::KeepBothChats);
     let ai_file = path.starts_with("uniseq/ai/");
-    if ai_file {
+    if ai_file && expected != Some(&conflict) {
+        return Err(SyncError::new(
+            "Chat conflict changed. Sync again before resolving.",
+        ));
+    }
+    // Never hold the history lock over network I/O. Check the current local
+    // file under the lock immediately before replacing it or taking a snapshot.
+    let check_local = || -> SyncResult<_> {
+        if !ai_file {
+            return Ok(None);
+        }
+        let guard = history.lock().unwrap();
         let local = read_local_file(root, &path_from_remote(path)?)?;
-        if expected != Some(&conflict) || local.as_deref().map(hash_bytes) != conflict.local_hash {
+        if local.as_deref().map(hash_bytes) != conflict.local_hash {
             return Err(SyncError::new(
                 "Chat changed since the conflict. Sync again before resolving.",
             ));
         }
-    }
+        Ok(Some((guard, local)))
+    };
     if keeping_both
         && (ai_session_id(path).is_none()
             || conflict.remote_version.is_none()
@@ -1936,6 +1942,7 @@ pub fn resolve_conflict(
                     "No local deletion to sync for this conversation.",
                 ));
             }
+            drop(check_local()?);
             match provider.delete(DeleteFileRequest {
                 path: path.to_owned(),
                 base_remote_version: conflict.remote_version,
@@ -1950,8 +1957,11 @@ pub fn resolve_conflict(
             }
         }
         SyncConflictResolution::UseLocal => {
-            let relative_path = path_from_remote(path)?;
-            let content = fs::read(root.join(&relative_path))?;
+            let content = match check_local()? {
+                Some((_, Some(bytes))) => bytes,
+                Some((_, None)) => return Err(SyncError::new("Missing local conversation")),
+                None => fs::read(root.join(path_from_remote(path)?))?,
+            };
             if invalid_chat(path, &content) {
                 return Err(SyncError::new("The local conversation is invalid"));
             }
@@ -1983,6 +1993,7 @@ pub fn resolve_conflict(
             }
         }
         SyncConflictResolution::UseRemote if conflict.remote_version.is_none() => {
+            let _local = check_local()?;
             remove_workspace_file(root, path)?;
             state.conflicts.remove(path);
             state.files.remove(path);
@@ -1994,27 +2005,16 @@ pub fn resolve_conflict(
                     "Remote chat changed. Sync again before resolving.",
                 ));
             }
+            let local = check_local()?;
             if let Some(id) = ai_session_id(path) {
                 if parse_ai_session(id, &blob.content).is_none() {
                     return Err(SyncError::new("The remote conversation is invalid"));
                 }
                 if keeping_both {
-                    // Write the copy first. A failure must leave the local branch recoverable.
-                    let bytes = fs::read(root.join(path_from_remote(path)?))?;
-                    let chat = parse_ai_session(id, &bytes)
-                        .ok_or_else(|| SyncError::new("The local conversation is invalid"))?;
-                    // Preserve fields this version doesn't interpret, including
-                    // archived citations and per-message metadata.
-                    let mut copy: serde_json::Value = serde_json::from_slice(&bytes)?;
-                    let new_id = super::next_ai_chat_session_id();
-                    let destination = super::ai_chat_session_path(root, &new_id)
-                        .map_err(|e| SyncError::new(e.message))?;
-                    if destination.try_exists()? {
-                        return Err(SyncError::new("Chat copy already exists. Please retry."));
-                    }
-                    copy["session_id"] = new_id.into();
-                    copy["title"] = format!("{} (local copy)", chat.title).into();
-                    write_json(&destination, &copy)?;
+                    let Some((_guard, Some(bytes))) = &local else {
+                        return Err(SyncError::new("Missing local conversation"));
+                    };
+                    ai::save_copy(root, bytes, id)?;
                 }
             } else if keeping_both {
                 return Err(SyncError::new("This file is not a saved conversation"));
@@ -2397,93 +2397,6 @@ fn apply_remote_file(
         );
     }
     Ok(true)
-}
-
-fn ai_session_id(path: &str) -> Option<&str> {
-    let id = path
-        .strip_prefix("uniseq/ai/sessions/")?
-        .strip_suffix(".json")?;
-    (!id.contains('/')).then_some(id)
-}
-
-struct ChatTranscript {
-    title: String,
-    messages: Vec<super::AiChatMessageDto>,
-    archived: bool,
-}
-
-fn parse_ai_session(id: &str, bytes: &[u8]) -> Option<ChatTranscript> {
-    if !super::valid_ai_chat_session_id(id) {
-        return None;
-    }
-    if let Ok(chat) = serde_json::from_slice::<super::PersistedAiChatSession>(bytes) {
-        return (chat.session_id == id).then_some(ChatTranscript {
-            title: chat.title,
-            messages: chat.messages,
-            archived: false,
-        });
-    }
-    // Chats saved by the experiment have no scope. Sync the original bytes
-    // without inventing a prompt or making these sessions executable.
-    let mut record: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    if record["session_id"] != id
-        || [
-            "context_spec",
-            "system_prompt",
-            "last_memory_checkpoint_message_index",
-            "sources",
-        ]
-        .iter()
-        .any(|key| record.get(key).is_some())
-        || !["created_at", "updated_at", "preview_summary"]
-            .iter()
-            .all(|key| record[key].is_string())
-        || !record["truncated"].is_boolean()
-        || !record["user_turn_count"].is_u64()
-        || !matches!(record["status"].as_str(), Some("active" | "closed"))
-    {
-        return None;
-    }
-    Some(ChatTranscript {
-        title: record["title"].as_str()?.to_owned(),
-        messages: serde_json::from_value(record["messages"].take()).ok()?,
-        archived: true,
-    })
-}
-
-fn reject_incoming_chat(root: &Path, path: &str, bytes: &[u8]) -> bool {
-    let Some(id) = ai_session_id(path) else {
-        return false;
-    };
-    let Some(chat) = parse_ai_session(id, bytes) else {
-        return true;
-    };
-    chat.archived && super::read_ai_chat_session(root, id).is_ok()
-}
-
-fn invalid_chat(path: &str, bytes: &[u8]) -> bool {
-    ai_session_id(path).is_some_and(|id| parse_ai_session(id, bytes).is_none())
-}
-
-fn record_invalid_chat(
-    state: &mut SyncState,
-    path: &str,
-    local_hash: Option<String>,
-    version: String,
-) {
-    insert_conflict(state, path, local_hash, Some(version));
-    state.conflicts.get_mut(path).unwrap().message =
-        "Remote conversation is damaged or incompatible".into();
-}
-
-fn local_ai_cache(relative: &Path) -> bool {
-    let mut components = relative.components();
-    ["uniseq", "ai", ".cache"].iter().all(|expected| {
-        components
-            .next()
-            .and_then(component_name)
-            .is_some_and(|s| s.eq_ignore_ascii_case(expected))
-    })
 }
 
 fn should_skip_path(relative: &Path) -> bool {
@@ -3842,6 +3755,7 @@ mod tests {
         assert_eq!(fs::read(root.join(path)).unwrap(), b"local edit");
 
         let summary = resolve_conflict(
+            &Mutex::new(()),
             &root,
             &provider,
             path,

@@ -65,7 +65,6 @@ export function createClosedAiChatState(
     previewSummary: "",
     truncated: false,
     messages: [],
-    sources: [],
     draft: "",
     apiKey,
     model: normalizeAiChatModel(model),
@@ -126,6 +125,7 @@ export function applyLoadedAiChatSession(
     retryFromIndex: null,
     responseStatus: "",
     presentation: resolveAiChatPresentation(isMobile),
+    needsReload: false,
     sessionId: session?.session_id ?? "",
     sessionTitle: session?.title ?? "New chat",
     isPrivate: Boolean(session?.is_private),
@@ -133,7 +133,6 @@ export function applyLoadedAiChatSession(
     previewSummary: session?.preview_summary ?? "",
     truncated: Boolean(session?.truncated),
     messages: Array.isArray(session?.messages) ? session.messages : [],
-    sources: session?.sources ?? [],
     draft: "",
     apiKey,
     model: normalizeAiChatModel(model),
@@ -141,23 +140,9 @@ export function applyLoadedAiChatSession(
   };
 }
 
-export function applySyncedAiChatSession(current, id, session) {
-  if (current.isPrivate || current.sending || current.loadingSession || current.sessionId !== id) return current;
-  return {
-    ...current,
-    sessionId: session?.session_id ?? "",
-    sessionTitle: session?.title ?? "New chat",
-    messages: session?.messages ?? [],
-    sources: session?.sources ?? [],
-    contextSpec: session?.context_spec ?? current.contextSpec,
-    previewSummary: session?.preview_summary ?? "",
-    truncated: Boolean(session?.truncated),
-    draft: current.draft || current.retryMessage,
-    retryMessage: "",
-    retryFromIndex: null,
-    responseStatus: "",
-    error: session ? "" : "This conversation was deleted on another device.",
-  };
+export function markChatChanged(current, id) {
+  if (current.isPrivate || current.sessionId !== id) return current;
+  return { ...current, needsReload: true };
 }
 
 export function appendAiChatMessage(state, role, content) {
@@ -267,7 +252,7 @@ export function linkNoteCitations(node, sources) {
     return child.value.split(/(?<!\[)(\[[1-9]\d*\])(?!\])/).filter(Boolean).map((value) => {
       const number = /^\[([1-9]\d*)\]$/.exec(value)?.[1];
       const text = { type: "text", value };
-      if (!number || !sources[number - 1]) return text;
+      if (!number || !sources[number]) return text;
       return {
         type: "element", tagName: "button",
         properties: { sourceNumber: Number(number) }, children: [text],

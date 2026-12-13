@@ -1,4 +1,4 @@
-//! Source numbers belong to the fixed Scope snapshot shared by every turn.
+//! Source numbers are local to one response, even when the scope stays the same.
 //! Never search other files or persist a second copy of the note text.
 use super::*;
 
@@ -6,6 +6,30 @@ use super::*;
 pub(super) struct Source {
     page_id: String,
     fingerprint: FileFingerprintDto,
+}
+
+/// Retain only referenced passage fingerprints. The Markdown renderer handles
+/// display exclusions such as code and links.
+pub(super) fn cited(answer: &str, sources: &[Source]) -> BTreeMap<usize, Source> {
+    let mut citations = BTreeMap::new();
+    for (offset, _) in answer.match_indices('[') {
+        if answer[..offset].ends_with('[') {
+            continue;
+        }
+        let rest = &answer[offset + 1..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let tail = &rest[digits..];
+        if digits == 0 || rest.starts_with('0') || !tail.starts_with(']') || tail.starts_with("]]")
+        {
+            continue;
+        }
+        if let Ok(number) = rest[..digits].parse::<usize>()
+            && let Some(source) = sources.get(number - 1)
+        {
+            citations.entry(number).or_insert_with(|| source.clone());
+        }
+    }
+    citations
 }
 
 pub(super) fn push_note(

@@ -237,11 +237,12 @@ function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, model
   );
 }
 
-const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, sources, openSource }) {
-  const cite = !streaming && message.role === "assistant" && sources?.length > 0;
+const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, openSource }) {
+  const sources = message.citations;
+  const cite = !streaming && message.role === "assistant" && sources;
   function Citation({ node, children }) {
     const number = node.properties.sourceNumber;
-    const source = sources[number - 1];
+    const source = sources[number];
     const label = source.page_id.replace(/^(pages|stream):/, "").replaceAll("/", " / ");
     return (
       <button type="button" className="ai-citation" title={label}
@@ -324,7 +325,6 @@ export default function AiChatPanel({
   previewSummary,
   truncated,
   messages,
-  sources,
   onOpenSource,
   draft,
   apiKey,
@@ -334,6 +334,7 @@ export default function AiChatPanel({
   models,
   modelError,
   loadingSession,
+  needsReload,
   sending,
   stopping,
   requestReady,
@@ -745,7 +746,6 @@ export default function AiChatPanel({
                       message.role === "assistant"
                     }
                     onSave={previewSave}
-                    sources={sources}
                     openSource={openSource}
                   />
                 ))}
@@ -888,7 +888,7 @@ export default function AiChatPanel({
                         className="ai-send"
                         type="submit"
                         aria-label="Send message"
-                        disabled={loadingSession || !model || !draft.trim()}
+                        disabled={needsReload || loadingSession || !model || !draft.trim()}
                       >
                         <Icon name="send" />
                         Send

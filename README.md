@@ -132,13 +132,13 @@ AI and sync are support layers, not the core product.
 
 ### AI chat
 
-- Choose a Page or Stream scope when starting a chat. Each conversation keeps a snapshot of the included notes. Start a new chat to use newer edits.
+- Choose a Page or Stream scope when starting a chat. Each message uses the latest saved notes in that scope. Citation numbers belong to individual replies.
 - In new chats, select a numbered citation to open the original passage. Uniseq checks that the passage still exists and can be identified uniquely in its source note.
 - You bring your own OpenAI API key in the app UI.
 - The key is saved in this device's app configuration directory and restored across restarts.
 - Choose GPT-6 Luna (default) or GPT-6.1 Sol. Workspace memory updates use GPT-6 Luna.
 - Requests use the OpenAI Responses API with response storage disabled.
-- Regular chats are saved as local files, including the scoped note snapshot and citation references.
+- Regular chats are saved as local files, with their scope, messages and cited passage fingerprints. The generated prompt and note snapshot are omitted. Older scoped chats drop their snapshot on the next save.
 - Private chats stay in memory only and do not enter saved chat history.
 
 

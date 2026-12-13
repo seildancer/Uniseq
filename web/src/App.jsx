@@ -23,7 +23,7 @@ import {
   DEFAULT_AI_CHAT_MODEL,
   FALLBACK_AI_CHAT_MODELS,
   applyLoadedAiChatSession,
-  applySyncedAiChatSession,
+  markChatChanged,
   applyOpenedAiChatSession,
   beginAiChatResponse,
   appendAiChatDelta,
@@ -1061,7 +1061,6 @@ export default function App() {
   const aiChatOpenSeqRef = useRef(0);
   const aiChatRequestRef = useRef("");
   const aiChatCompletionRef = useRef(null);
-  const [syncedChat, setSyncedChat] = useState(null);
   const [sourceTarget, setSourceTarget] = useState(null);
   const noteNavigation = useMemo(() => ({
     target: sourceTarget,
@@ -1379,7 +1378,7 @@ export default function App() {
   }
 
   function markSyncedChat(id) {
-    if (id === aiChat.sessionId && !aiChat.isPrivate) setSyncedChat({ id, workspaceRoot });
+    setAiChat((current) => markChatChanged(current, id));
   }
 
   useEffect(() => {
@@ -1398,30 +1397,7 @@ export default function App() {
       clearTimeout(timer);
       void subscription.then((stop) => stop(), () => {});
     };
-  }, [mode, workspaceRoot, aiChat.sessionId, aiChat.isPrivate]);
-
-  useEffect(() => {
-    if (!syncedChat || aiChat.sending || aiChat.loadingSession) return;
-    const { id } = syncedChat;
-    if (aiChat.isPrivate || syncedChat.workspaceRoot !== workspaceRoot || id !== aiChat.sessionId) {
-      setSyncedChat(null);
-      return;
-    }
-    let active = true;
-    const seq = aiChatOpenSeqRef.current;
-    const apply = (session) => {
-      if (active && seq === aiChatOpenSeqRef.current) {
-        setAiChat((current) => applySyncedAiChatSession(current, id, session));
-      }
-    };
-    invoke("get_ai_chat_session", { sessionId: id, refreshOnly: true })
-      .then(apply, (error) => {
-        if (error?.code === "ai_chat_session_missing") apply(null);
-        else if (active) setActionError(normalizeError(error));
-      })
-      .finally(() => { if (active) setSyncedChat(null); });
-    return () => { active = false; };
-  }, [syncedChat, workspaceRoot, aiChat.sessionId, aiChat.isPrivate, aiChat.sending, aiChat.loadingSession]);
+  }, [mode, workspaceRoot]);
 
   function handleCloseAiChat() {
     setAiSplitRequested(false);
@@ -1580,7 +1556,7 @@ export default function App() {
 
   async function handleSelectAiChatSession(sessionId) {
     const reloading = sessionId === aiChat.sessionId;
-    if (!sessionId || (reloading && !aiChat.error) || aiChat.loadingSession || aiChatRequestRef.current) {
+    if (!sessionId || (reloading && !aiChat.error && !aiChat.needsReload) || aiChat.loadingSession || aiChatRequestRef.current) {
       return;
     }
     const seq = ++aiChatOpenSeqRef.current;
@@ -1671,7 +1647,7 @@ export default function App() {
   async function handleSubmitAiChat(event, retry = false) {
     event?.preventDefault();
     const latestUserMessage = retry ? aiChat.retryMessage : aiChat.draft.trim();
-    if (!latestUserMessage || aiChat.loadingSession || aiChatRequestRef.current
+    if (!latestUserMessage || aiChat.needsReload || aiChat.loadingSession || aiChatRequestRef.current
       || (!aiChat.sessionId && !aiChat.contextSpec)) return;
     const apiKey = aiChat.apiKey.trim();
     if (!apiKey) {
@@ -1733,7 +1709,6 @@ export default function App() {
           previewSummary: session.preview_summary ?? current.previewSummary,
           truncated: Boolean(session.truncated),
           messages: session.messages,
-          sources: session.sources ?? [],
           sending: false,
           stopping: false,
           requestId: "",
@@ -4855,7 +4830,7 @@ export default function App() {
                   requestReady={aiChat.requestReady}
                   onSaveToNote={handleSaveAiChatNote}
                   responseStatus={aiChat.responseStatus}
-                  canRetry={Boolean(aiChat.error && aiChat.retryMessage)}
+                  canRetry={Boolean(!aiChat.needsReload && aiChat.error && aiChat.retryMessage)}
                   onStop={() => void handleStopAiChat()}
                   onRetry={() => void handleSubmitAiChat(null, true)}
                   isPrivate={aiChat.isPrivate}
@@ -4864,7 +4839,6 @@ export default function App() {
                   previewSummary={aiChat.previewSummary}
                   truncated={aiChat.truncated}
                   messages={aiChat.messages}
-                  sources={aiChat.sources}
                   onOpenSource={handleOpenAiSource}
                   draft={aiChat.draft}
                   apiKey={aiChat.apiKey}
@@ -4874,8 +4848,9 @@ export default function App() {
                   models={aiChatModels}
                   modelError={aiChatModelError}
                   loadingSession={aiChat.loadingSession}
+                  needsReload={aiChat.needsReload}
                   sending={aiChat.sending}
-                  error={aiChat.error}
+                  error={aiChat.needsReload ? "Conversation changed or was deleted during sync. Reopen it from History or start a new chat." : aiChat.error}
                   onWindowDrag={showDesktopWindowControls ? handleWindowDragMouseDown : undefined}
                   canSplit={canSplitAi}
                   split={aiSplit}
