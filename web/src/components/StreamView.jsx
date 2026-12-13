@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NoteNavigationContext } from "../WorkspaceContext.js";
 import StreamSingleEditor from "./StreamSingleEditor";
 import DiaryPrivacyEditor from "./DiaryPrivacyEditor.jsx";
@@ -11,25 +11,8 @@ import {
   streamPageId,
 } from "../utils/streamWorkspace.js";
 
-function StreamPanelRail({ label, streamNames, children }) {
-  const railRef = useRef(null);
-
-  useLayoutEffect(() => {
-    const rail = railRef.current;
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        entry.target.toggleAttribute("data-preview", entry.intersectionRatio < 0.5);
-      }
-    }, { root: rail, threshold: 0.5 });
-    for (const panel of rail.children) observer.observe(panel);
-    return () => observer.disconnect();
-  }, [streamNames]);
-
-  return (
-    <div ref={railRef} className="stream-dual-pane" role="group" aria-label={label}>
-      {children}
-    </div>
-  );
+function preferredScrollBehavior() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 }
 
 export default function StreamView({
@@ -47,10 +30,14 @@ export default function StreamView({
   hideEmptyDates = false,
 }) {
   const isDual = streamNames.length > 1;
+  const singleStreamName = isDual ? null : streamNames[0];
   const sourceTarget = useContext(NoteNavigationContext)?.target;
   const { diaryBlurEnabled } = diaryPrivacy;
+  const labelId = useId();
+  const dayListRef = useRef(null);
+  const [visibleColumn, setVisibleColumn] = useState(0);
   const [focusedEditor, setFocusedEditor] = useState(null);
-  const [editorReadyByKey, setEditorReadyByKey] = useState(() => new Map());
+  const [readyEditors, setReadyEditors] = useState(() => new Set());
   const dayRefs = useRef(new Map());
   const editorFocusRefs = useRef(new Map());
   const nonEmptyDateNames = useMemo(() => (
@@ -125,18 +112,10 @@ export default function StreamView({
   }
 
   function isDateReady(dateName) {
-    return streamNames.every((streamName) => {
-      const editorKey = `${streamName}/${dateName}`;
-      const existingPageId = streamPageExists(streamPagesByDate, dateName, streamName)
-        ? streamPageId(streamName, dateName)
-        : null;
-      if (!existingPageId) {
-        return true;
-      }
-
-      const readyState = editorReadyByKey.get(editorKey);
-      return readyState?.generation === selectedScrollGenerationRef.current && readyState.ready;
-    });
+    return streamNames.every((streamName) => (
+      !streamPageExists(streamPagesByDate, dateName, streamName)
+      || readyEditors.has(`${streamName}/${dateName}`)
+    ));
   }
 
   function areDatesReadyThrough(dateName) {
@@ -159,18 +138,11 @@ export default function StreamView({
       return;
     }
 
-    const container = scrollContainerRef.current;
-    if (!container) {
+    if (dateName === visibleDates[0] && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTo({ top: 0, behavior });
+    } else {
       node.scrollIntoView({ block: "start", behavior });
-      return;
     }
-
-    const containerRect = container.getBoundingClientRect();
-    const nodeRect = node.getBoundingClientRect();
-    container.scrollTo({
-      top: dateName === visibleDates[0] ? 0 : container.scrollTop + nodeRect.top - containerRect.top,
-      behavior,
-    });
   }
 
   function queueFinalSelectedScroll(dateName, generation) {
@@ -194,7 +166,7 @@ export default function StreamView({
     if (container) {
       container.scrollTo({ top: container.scrollTop, behavior: "auto" });
     }
-  }, [selectedDate, scrollContainerRef]);
+  }, [selectedDate, singleStreamName, scrollContainerRef]);
 
   useEffect(() => () => {
     cancelSelectedScrollFrame();
@@ -237,7 +209,7 @@ export default function StreamView({
     const datesReady = areDatesReadyThrough(dateName);
     const generation = selectedScrollGenerationRef.current;
 
-    scrollDateIntoView(dateName, didStartScroll ? "auto" : "smooth");
+    scrollDateIntoView(dateName, didStartScroll ? "auto" : preferredScrollBehavior());
     selectedScrollStartedRef.current = true;
 
     if (datesReady) {
@@ -247,7 +219,11 @@ export default function StreamView({
         queueFinalSelectedScroll(dateName, generation);
       }
     }
-  }, [focusedEditor, selectedDate, visibleDates, editorReadyByKey, streamNames, streamPagesByDate, sourceTarget]);
+  }, [focusedEditor, selectedDate, visibleDates, readyEditors, streamNames, streamPagesByDate, sourceTarget]);
+
+  useLayoutEffect(() => {
+    if (isDual) syncVisibleColumn();
+  }, [isDual]);
 
   function editorFocusRefForKey(editorKey) {
     let focusRef = editorFocusRefs.current.get(editorKey);
@@ -281,14 +257,17 @@ export default function StreamView({
     }
   }
 
-  function revealStreamPanel(event) {
-    const panel = event.currentTarget.closest(".stream-dual-panel");
-    const rail = panel.parentElement;
-    const left = rail.scrollLeft + panel.getBoundingClientRect().left - rail.getBoundingClientRect().left;
-    rail.scrollTo({
-      left,
-      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+  function revealStreamPanel(index) {
+    const list = dayListRef.current;
+    list.scrollTo({
+      left: index === 0 ? 0 : list.scrollWidth - list.clientWidth,
+      behavior: preferredScrollBehavior(),
     });
+  }
+
+  function syncVisibleColumn() {
+    const list = dayListRef.current;
+    setVisibleColumn(list.scrollLeft > (list.scrollWidth - list.clientWidth) / 2 ? 1 : 0);
   }
 
   function handleEditorFocusChange(focused, dateName, streamName, existingPageId) {
@@ -305,28 +284,38 @@ export default function StreamView({
   }
 
   function handleEditorReadyChange(editorKey, ready) {
-    setEditorReadyByKey((current) => {
-      const nextReadyState = {
-        generation: selectedScrollGenerationRef.current,
-        ready,
-      };
-      const currentReadyState = current.get(editorKey);
-      if (
-        currentReadyState?.generation === nextReadyState.generation
-        && currentReadyState?.ready === nextReadyState.ready
-      ) {
-        return current;
-      }
-
-      const next = new Map(current);
-      next.set(editorKey, nextReadyState);
+    setReadyEditors((current) => {
+      if (current.has(editorKey) === ready) return current;
+      const next = new Set(current);
+      if (ready) next.add(editorKey);
+      else next.delete(editorKey);
       return next;
     });
   }
 
   return (
     <div className={`stream-dual-wrap${isMobile ? " stream-dual-wrap--mobile" : ""}`}>
-      <div className={`stream-day-list${focusedEditor ? " stream-day-list--has-focus" : ""}`}>
+      <div className="stream-column-header">
+        {streamNames.map((streamName, index) => (
+          <div key={streamName} className="stream-panel-label">
+            <span id={`${labelId}-${index}`}>{streamName}</span>
+            {isDual && (
+              <button
+                type="button"
+                className="stream-panel-reveal"
+                aria-labelledby={`${labelId}-${index}`}
+                aria-pressed={visibleColumn === index}
+                onClick={() => revealStreamPanel(index)}
+              />
+            )}
+          </div>
+        ))}
+      </div>
+      <div
+        ref={dayListRef}
+        className={`stream-day-list${isDual ? " stream-day-list--dual" : ""}`}
+        onScroll={isDual ? syncVisibleColumn : undefined}
+      >
         {visibleDates.map((dateName) => {
           const focusedStreamName = focusedEditor?.dateName === dateName ? focusedEditor.streamName : null;
           const isSelected = selectedDate === dateName;
@@ -336,9 +325,6 @@ export default function StreamView({
               ? streamPageId(streamName, dateName)
               : null;
             const focusEditorRef = editorFocusRefForKey(editorKey);
-            const readyState = editorReadyByKey.get(editorKey);
-            const isReady = !existingPageId
-              || (readyState?.generation === selectedScrollGenerationRef.current && readyState.ready);
             // Autosave can turn an empty diary into a saved page before the user finishes writing.
             const isWritingDraft = focusedStreamName === streamName && focusedEditor?.startedLockedDraft;
             return {
@@ -346,12 +332,11 @@ export default function StreamView({
               editorKey,
               focusEditorRef,
               existingPageId,
-              isReady,
               requiresUnlock: Boolean(existingPageId) && !isWritingDraft,
             };
           });
           const isEmpty = paneStates.every((pane) => !pane.existingPageId);
-          const isReady = paneStates.every((pane) => pane.isReady);
+          const isReady = isDateReady(dateName);
 
           return (
             <section
@@ -369,82 +354,48 @@ export default function StreamView({
                 <h2 className="stream-day-entry-title">{formatDateLabel(dateName)}</h2>
               </div>
 
-              <div className="stream-day-entry-body">
-                {isDual ? (
-                  <StreamPanelRail label={formatDateLabel(dateName)} streamNames={streamNames}>
-                    {paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }) => (
-                      <div
-                        key={editorKey}
-                        className="stream-dual-panel"
-                        onPointerDown={(event) => focusPaneEditor(event, editorKey)}
-                      >
-                        <p className="stream-panel-label">
-                          <span className="stream-panel-label-text">{streamName}</span>
-                          <button
-                            type="button"
-                            className="stream-panel-reveal"
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onClick={revealStreamPanel}
-                          >
-                            {streamName}
-                          </button>
-                        </p>
-                        <DiaryPrivacyEditor
-                          className="stream-editor-pane"
-                          privacy={diaryPrivacy}
-                          isDiary={isDiaryStream(streamName)}
-                          requiresUnlock={requiresUnlock}
-                        >
-                          <StreamSingleEditor
-                            key={editorKey}
-                            streamName={streamName}
-                            dateName={dateName}
-                            existingPageId={existingPageId}
-                            pages={pages}
-                            reloadToken={`${reloads.all}:${reloads.byPage.get(existingPageId) ?? 0}`}
-                            onNavigate={onNavigate}
-                            onError={onError}
-                            onRefresh={onRefresh}
-                            focusEditorRef={focusEditorRef}
-                            onReadyChange={(ready) => handleEditorReadyChange(editorKey, ready)}
-                            onFocusChange={(focused) => handleEditorFocusChange(focused, dateName, streamName, existingPageId)}
-                          />
-                        </DiaryPrivacyEditor>
-                      </div>
-                    ))}
-                  </StreamPanelRail>
-                ) : (
-                  paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }) => (
-                    <div
-                      key={editorKey}
-                      className="stream-single-pane"
-                      onPointerDown={(event) => focusPaneEditor(event, editorKey)}
+              <div className="stream-day-entry-body" role="group" aria-label={formatDateLabel(dateName)}>
+                {paneStates.map(({ streamName, editorKey, focusEditorRef, existingPageId, requiresUnlock }, index) => (
+                  <div
+                    key={editorKey}
+                    className={isDual ? "stream-dual-panel" : "stream-single-pane"}
+                    role="group"
+                    aria-labelledby={`${labelId}-${index}`}
+                    onPointerDown={(event) => focusPaneEditor(event, editorKey)}
+                  >
+                    {isDual && visibleColumn !== index && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        className="stream-panel-reveal"
+                        aria-labelledby={`${labelId}-${index}`}
+                        onPointerDown={(event) => event.stopPropagation()}
+                        onClick={() => revealStreamPanel(index)}
+                      />
+                    )}
+                    <DiaryPrivacyEditor
+                      className="stream-editor-pane"
+                      privacy={diaryPrivacy}
+                      isDiary={isDiaryStream(streamName)}
+                      requiresUnlock={requiresUnlock}
                     >
-                      <p className="stream-panel-label">{streamName}</p>
-                      <DiaryPrivacyEditor
-                        className="stream-editor-pane"
-                        privacy={diaryPrivacy}
-                        isDiary={isDiaryStream(streamName)}
-                        requiresUnlock={requiresUnlock}
-                      >
-                        <StreamSingleEditor
-                          key={editorKey}
-                          streamName={streamName}
-                          dateName={dateName}
-                          existingPageId={existingPageId}
-                          pages={pages}
-                          reloadToken={`${reloads.all}:${reloads.byPage.get(existingPageId) ?? 0}`}
-                          onNavigate={onNavigate}
-                          onError={onError}
-                          onRefresh={onRefresh}
-                          focusEditorRef={focusEditorRef}
-                          onReadyChange={(ready) => handleEditorReadyChange(editorKey, ready)}
-                          onFocusChange={(focused) => handleEditorFocusChange(focused, dateName, streamName, existingPageId)}
-                        />
-                      </DiaryPrivacyEditor>
-                    </div>
-                  ))
-                )}
+                      <StreamSingleEditor
+                        key={editorKey}
+                        streamName={streamName}
+                        dateName={dateName}
+                        existingPageId={existingPageId}
+                        pages={pages}
+                        reloadToken={`${reloads.all}:${reloads.byPage.get(existingPageId) ?? 0}`}
+                        onNavigate={onNavigate}
+                        onError={onError}
+                        onRefresh={onRefresh}
+                        focusEditorRef={focusEditorRef}
+                        onReadyChange={(ready) => handleEditorReadyChange(editorKey, ready)}
+                        onFocusChange={(focused) => handleEditorFocusChange(focused, dateName, streamName, existingPageId)}
+                      />
+                    </DiaryPrivacyEditor>
+                  </div>
+                ))}
               </div>
             </section>
           );

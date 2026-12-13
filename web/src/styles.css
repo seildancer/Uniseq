@@ -1967,7 +1967,13 @@ h2 {
 
 /* Stream editor */
 .editor-panel--stream {
+  --stream-header-height: 2rem;
+  --stream-column-gap: 6px;
   gap: 0;
+}
+
+.editor-panel--stream .editor-panel-scroll {
+  scroll-padding-top: var(--stream-header-height);
 }
 
 .stream-panel-body {
@@ -1980,7 +1986,7 @@ h2 {
 
 .scratchpad {
   flex: none;
-  margin: 4px 0 22px;
+  margin: 4px 0 12px;
   overflow: hidden;
 }
 
@@ -2168,15 +2174,28 @@ h2 {
   min-height: 0;
 }
 
+.stream-column-header,
+.stream-day-entry-body {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--stream-column-gap);
+}
+
+.stream-column-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: var(--stream-header-height);
+  background: var(--bg);
+}
+
 .stream-day-list {
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-}
-
-.stream-day-list--has-focus {
-  overflow: hidden;
 }
 
 .stream-day-entry {
@@ -2228,7 +2247,7 @@ h2 {
 
 .stream-day-entry--focused .stream-day-entry-header {
   position: sticky;
-  top: 0;
+  top: var(--stream-header-height);
   z-index: 2;
   background: var(--bg);
 }
@@ -2242,17 +2261,9 @@ h2 {
 }
 
 .stream-day-entry-body {
-  display: flex;
-  align-items: stretch;
   min-height: 0;
   min-width: 0;
   transition: opacity 220ms ease;
-}
-
-.stream-day-entry--focused .stream-day-entry-body {
-  display: flex;
-  overflow-x: hidden;
-  overflow-y: visible;
 }
 
 .linked-ref-row {
@@ -2339,56 +2350,58 @@ h2 {
   overflow: hidden;
 }
 
-.stream-dual-pane {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  gap: 6px;
-}
-
 .stream-panel-reveal {
   display: none;
-  width: 100%;
+  position: absolute;
+  inset: 0;
+  z-index: 4;
   padding: 0;
   border: 0;
   background: transparent;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-  text-align: start;
-  text-transform: inherit;
-  cursor: pointer;
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .editor-panel--stream {
+    --stream-header-height: 2.75rem;
+  }
 }
 
 @container (max-width: 38rem) {
-  .stream-dual-pane {
-    grid-auto-columns: calc(100% - clamp(54px, 16%, 72px));
+  /* One horizontal scroll position keeps every date on the same stream. */
+  .stream-day-list--dual {
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scroll-snap-type: x mandatory;
     scrollbar-width: none;
   }
 
+  .stream-day-list--dual .stream-day-entry {
+    --column-width: calc(100% - clamp(54px, 16%, 72px));
+    width: calc(2 * var(--column-width) + var(--stream-column-gap));
+  }
+
+  .stream-day-list--dual .stream-day-entry-header {
+    position: sticky;
+    top: auto;
+    left: 0;
+    width: fit-content;
+  }
+
   .stream-dual-panel {
     scroll-snap-align: start;
   }
 
-  .stream-dual-panel .stream-panel-label-text {
-    display: none;
+  .stream-panel-label + .stream-panel-label {
+    text-align: end;
+  }
+
+  .stream-panel-label:has([aria-pressed="true"]) {
+    color: var(--ink);
   }
 
   .stream-panel-reveal {
     display: block;
-  }
-
-  /* Extend the label's tap target over the preview without intercepting swipes. */
-  .stream-dual-panel[data-preview] .stream-panel-reveal::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: 4;
   }
 
   .workspace-body--mobile .stream-dual-panel .cm-scroller {
@@ -2408,7 +2421,11 @@ h2 {
 }
 
 .stream-panel-label {
-  margin: 0 0 7px;
+  position: relative;
+  align-content: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (prefers-reduced-motion: reduce) {

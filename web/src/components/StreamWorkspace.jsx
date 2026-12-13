@@ -627,7 +627,7 @@ export default function StreamWorkspace({
               ref={editorScrollRef}
               className={`editor-panel-scroll${isKeyboardVisible ? " editor-panel-scroll--keyboard-visible" : ""}`}
             >
-              {streamSelection.kind === "stream_dual" && (
+              {(streamSelection.kind === "stream_dual" || PRIMARY_STREAM_NAMES.includes(streamSelection.streamName)) && (
                 <Scratchpad key={workspaceRoot} onError={onError} />
               )}
               {streamEditor}

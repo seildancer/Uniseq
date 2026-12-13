@@ -18,6 +18,17 @@ import { markdownBlockHighlight, thoughtCards } from "../plugins/markdownBlockHi
 import { markdownExtras } from "../plugins/markdownExtras";
 import { noteMarkdownKeymap } from "../plugins/markdownKeymap";
 
+// CodeMirror scrolls the caret independently of the browser's scroll padding.
+const streamHeaderMargins = EditorView.coveredMargins.of(({ dom }) => {
+  const labels = dom.closest(".stream-dual-wrap")?.querySelector(".stream-column-header");
+  if (!labels) return null;
+  const date = dom.closest(".stream-day-entry--focused")?.querySelector(".stream-day-entry-header");
+  return {
+    elt: labels,
+    top: Math.max(labels.getBoundingClientRect().bottom, date?.getBoundingClientRect().bottom ?? 0),
+  };
+});
+
 export default function CodeMirrorMarkdownEditor({
   documentKey,
   showCards = false,
@@ -82,7 +93,7 @@ export default function CodeMirrorMarkdownEditor({
           livePreviewPlugin, markdownStylePlugin, editorTheme, tableField,
           linkPlugin({ onWikiLinkClick: openPage }),
           markdownExtras(workspaceRoot, openPage), markdownBlockHighlight,
-          showCards ? thoughtCards : [],
+          showCards ? [thoughtCards, streamHeaderMargins] : [],
           EditorView.domEventHandlers({
             beforeinput(_event, view) {
               return view.state.readOnly;

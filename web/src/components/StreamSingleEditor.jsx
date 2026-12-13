@@ -83,7 +83,10 @@ export default function StreamSingleEditor({
   }, [onReadyChange]);
 
   useEffect(() => {
-    onReadyChangeRef.current?.(!loading);
+    // The same editor can stay mounted across date and column changes.
+    if (loading) return;
+    onReadyChangeRef.current?.(true);
+    return () => onReadyChangeRef.current?.(false);
   }, [loading]);
 
   const createdRefreshSentRef = useRef(Boolean(existingPageId));

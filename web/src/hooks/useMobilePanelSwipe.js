@@ -70,7 +70,7 @@ export function useMobilePanelSwipe(bodyRef, { enabled, sidebarOpen, chatOpen, o
       if (event.touches.length !== 1 || !(target instanceof Element) || !layout.contains(target)) return;
       if (!body.contains(target) && !target.closest(".workspace-corner-controls")) return;
       if (target.closest("input, textarea, select, pre, .ai-table-scroll, .scratchpad-resizer")) return;
-      const cards = target.closest(".stream-dual-pane");
+      const cards = target.closest(".stream-day-entry-body")?.closest(".stream-day-list--dual");
       if (cards && cards.scrollWidth > cards.clientWidth) return;
       const editable = target.closest("[contenteditable]:not([contenteditable='false'])");
       if (editable && !editable.closest(".cm-editor[data-editor-idle]")) return;
