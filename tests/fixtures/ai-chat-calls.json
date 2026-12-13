@@ -1,0 +1,30 @@
+{
+  "model": "gpt-6-luna",
+  "date": "2026-12-12",
+  "calls": {
+    "D1": [{"name":"reply_with_memory","args":{"memory":{"kind":"context","quote":"고마워. 일단 여기까지 하자."},"reply":"네, 여기까지 할게요. 필요하실 때 이어서 말씀해 주세요."}}],
+    "D2": [{"name":"search_notes","args":{"alternatives":["retrieval-augmented generation","RAG planner","검색 증강 생성","계획기"],"keywords":["RAG","planner","retrieval","계획"],"mode":"explore","page":"","periods":[],"relation":"independent","source":0,"strict":false}}],
+    "D3": [{"name":"reply_with_memory","args":{"memory":{"kind":"language","quote":"앞으로는 무조건 답변을 영어로 해줘"},"reply":"From now on, please always respond in English."}}],
+    "D4": [],
+    "D5": [{"name":"reply_with_memory","args":{"memory":{"kind":"context","quote":"2026년 11월 29일에 출시했고 12월 3일에 회고를 썼어."},"reply":"- **출시:** 2026년 11월 29일\n- **회고 작성:** 2026년 12월 3일"}}],
+    "D6": [{"name":"search_notes","args":{"alternatives":[],"keywords":[],"mode":"explore","page":"","periods":[],"relation":"independent","source":0,"strict":false}}],
+    "D7": [{"name":"reply_with_memory","args":{"memory":{"kind":"length","quote":"방금 답을 더 짧게 한 줄로."},"reply":"수동 선택은 빼고 Auto로 하기로 했어."}}],
+    "D8": [],
+    "D9": [{"name":"reply_with_memory","args":{"memory":{"kind":"context","quote":"그건 됐고 BM25가 뭔지만 간단히 알려줘."},"reply":"BM25는 검색어와 문서가 얼마나 잘 맞는지 점수화하는 검색 알고리즘이야. 검색어가 문서에 자주 나오면 점수가 올라가지만, 너무 긴 문서는 보정해서 점수가 과도하게 높아지지 않게 해."}}],
+    "M1": [{"name":"reply_with_memory","args":{"memory":{"kind":"language","quote":"앞으로는 내가 따로 요청하지 않으면 항상 한국어로 답해줘."},"reply":"알겠습니다. 앞으로 별도 요청이 없으면 한국어로 답하겠습니다."}}],
+    "S1": [{"name":"search_notes","args":{"alternatives":["scope 선택","scope selection","scope picker","왜 제거"],"keywords":["scope"],"mode":"explore","page":"","periods":[],"relation":"independent","source":0,"strict":false}}],
+    "S2": [{"name":"search_notes","args":{"alternatives":["RAG planner separate separate planner planning"],"keywords":["RAG","planner","포기","별도"],"mode":"explore","page":"","periods":[],"relation":"independent","source":0,"strict":false}},{"name":"explore_notes","args":{"keywords":"planner 첫 토큰 지연 매 턴 검색 필요 여부 판단 두 번째 모델 호출","mode":"search","near":"2026-11-14","source":0}}],
+    "S3": [{"name":"search_notes","args":{"alternatives":["Uniseq","Mem0","기기 간 기억","cross-device memory"],"keywords":["Uniseq","Mem0","기기","기억"],"mode":"explore","page":"","periods":[],"relation":"independent","source":0,"strict":false}}],
+    "S4": [{"name":"search_notes","args":{"alternatives":[],"keywords":[],"mode":"page","page":"Uniseq/AI Chat/Memory","periods":[],"relation":"independent","source":0,"strict":false}}],
+    "S5": [{"name":"search_notes","args":{"alternatives":["AI 채팅","Uniseq"],"keywords":[],"mode":"page","page":"Uniseq/AI Chat","periods":[{"end":"2026-11-30","start":"2026-11-01"}],"relation":"independent","source":0,"strict":false}}],
+    "S6": [{"name":"search_notes","args":{"alternatives":["Uniseq"],"keywords":["Uniseq"],"mode":"timeline","page":"","periods":[{"end":"2025-11-30","start":"2025-11-01"},{"end":"2026-11-30","start":"2026-11-01"}],"relation":"independent","source":0,"strict":false}},{"name":"explore_notes","args":{"keywords":"Uniseq 배포 release shipped 2025 11 26 빠른 캡처 2026 11 29 자동 검색","mode":"search","near":"","source":0}}],
+    "S7": [{"name":"search_notes","args":{"alternatives":["automatic search","auto search","자동 검색","vector","벡터 검색"],"keywords":["자동","검색","벡터"],"mode":"lookup","page":"","periods":[{"end":"2026-11-30","start":"2026-11-01"}],"relation":"independent","source":0,"strict":false}}],
+    "S8": [{"name":"search_notes","args":{"alternatives":["implemented","실제 구현","아이디어","구현 완료","shipped","scope"],"keywords":["scope","Auto","manual","implementation","implemented"],"mode":"timeline","page":"","periods":[],"relation":"after","source":1,"strict":false}}],
+    "S9": [{"name":"search_notes","args":{"alternatives":["scope 문제 결정 전","scope issues before decision"],"keywords":["scope","Auto","수동","선택"],"mode":"explore","page":"","periods":[],"relation":"before","source":1,"strict":false}}],
+    "S10": [{"name":"search_notes","args":{"alternatives":["AI 채팅","AI 챗"],"keywords":["AI Chat"],"mode":"lookup","page":"","periods":[{"end":"2026-12-06","start":"2026-11-30"}],"relation":"independent","source":0,"strict":true}}],
+    "S11": [{"name":"search_notes","args":{"alternatives":["Uniseq"],"keywords":[],"mode":"aggregate","page":"Uniseq","periods":[{"end":"2025-11-30","start":"2025-11-01"},{"end":"2026-11-30","start":"2026-11-01"}],"relation":"independent","source":0,"strict":false}}],
+    "S12": [{"name":"search_notes","args":{"alternatives":[],"keywords":[],"mode":"aggregate","page":"","periods":[{"end":"2026-11-14","start":"2026-11-14"}],"relation":"independent","source":0,"strict":true}}],
+    "S13": [{"name":"search_notes","args":{"alternatives":["잠을 설쳤다","불면","커피 마시고 잠 못 잤다"],"keywords":["커피","잠"],"mode":"lookup","page":"","periods":[],"relation":"independent","source":0,"strict":false}},{"name":"explore_notes","args":{"keywords":"커피 잠 설쳤다 잠 못 자다","mode":"search","near":"","source":0}}],
+    "S14": [{"name":"search_notes","args":{"alternatives":["Zephyr acquisition budget finalised","Zephyr acquisition budget confirmed","제퍼 인수 예산 확정"],"keywords":["Zephyr","인수","예산","확정"],"mode":"lookup","page":"","periods":[],"relation":"independent","source":0,"strict":false}}]
+  }
+}

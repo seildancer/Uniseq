@@ -3,6 +3,8 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use uniseq_backend::WorkspaceSession;
 
+mod quality;
+
 #[tokio::test]
 async fn stream_decoder_preserves_fragmented_utf8_and_handles_crlf_refusals_and_comments() {
     let wire = concat!(

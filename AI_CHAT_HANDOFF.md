@@ -104,6 +104,7 @@ cargo build --locked --workspace --features tauri/custom-protocol
 python scripts/benchmark-ai-retrieval.py --runs 5
 ```
 
+- [2026-12-12 검색 품질 평가](docs/ai-chat-evaluation.md)는 실제 `gpt-6-luna`의 도구 선택 24건과 근거·인용 누락을 분석한다. `cargo test --locked -p uniseq-app --lib ai::tests::quality -- --include-ignored --nocapture --test-threads=1`으로 같은 호출을 비용 없이 재생할 수 있다.
 - `tests/fixtures/ai-retrieval.json`은 예상 검색 인수를 제공한다. `period_tests.rs`는 한 해에 기록이 몰린 경우, 두 기간에 모두 직접 일치가 없는 경우, 앞뒤 회고, 기록일 경계와 집계를 확인한다. 로컬 HTTP 테스트는 첫 요청의 입력, 호출 수, 도구 접근 권한, 원문 검색, 후속 호출, 취소와 인용 처리를 확인한다. 이 테스트로 실제 모델의 언어 이해나 답변 품질을 측정할 수는 없다.
 - 유료 실험은 전용 환경 변수 `UNISEQ_EVAL_OPENAI_KEY`를 설정한 환경에서만 실행한다. `cargo test --locked -p uniseq-app --lib live_chat_smoke -- --ignored --nocapture`로 실제 도구 선택과 답변을, 같은 명령에서 테스트 이름을 `openai_semantic_search`로 바꿔 한영 임베딩 검색을 확인한다. 두 실험 모두 합성 데이터만 사용한다.
 - 출시 전에는 두 기기의 실제 동기화와 모바일에서 중단·재접속을 점검한다. 대표 질문 두 개를 같은 합성 기록에 던져 12월 회고가 사건 비교에 들어가고 11월 기록 수에서는 빠지는지, 근거가 없는 주장은 유보하는지 검토한다.
