@@ -1968,12 +1968,10 @@ h2 {
 /* Stream editor */
 .editor-panel--stream {
   --stream-header-height: 2rem;
+  --stream-header-top: 0px;
+  --stream-content-top: calc(var(--stream-header-top) + var(--stream-header-height));
   --stream-column-gap: 6px;
   gap: 0;
-}
-
-.editor-panel--stream .editor-panel-scroll {
-  scroll-padding-top: var(--stream-header-height);
 }
 
 .stream-panel-body {
@@ -1982,6 +1980,99 @@ h2 {
   flex: 1;
   flex-direction: column;
   min-height: 0;
+}
+
+/* The toolbar and the sticky headings share the top of a single scrollport.
+   The backdrop covers cards, but stays below the toggle and column headings. */
+.editor-panel.editor-panel--stream-primary {
+  --stream-header-top: var(--workspace-corner-height);
+  position: relative;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.editor-panel--stream-primary .editor-panel-chrome {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 4;
+  min-height: var(--toolbar-height);
+  margin: 0;
+  padding-top: env(safe-area-inset-top, 0px);
+  pointer-events: none;
+}
+
+.editor-panel--stream-primary .window-controls {
+  pointer-events: auto;
+}
+
+.editor-panel--stream .editor-panel-scroll {
+  position: relative;
+  scroll-padding-top: 0;
+}
+
+.stream-toolbar-backdrop {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: var(--workspace-corner-height);
+  background: var(--bg);
+}
+
+[data-pad-in-toolbar] .stream-toolbar-backdrop {
+  margin-bottom: calc(-1 * var(--workspace-corner-height));
+}
+
+[data-pad-in-toolbar]:not([data-past-scratchpad]) .editor-breadcrumb,
+[data-pad-in-toolbar][data-past-scratchpad]:not([data-labels-in-toolbar]) .scratchpad-toggle,
+[data-labels-in-toolbar][data-past-scratchpad] .editor-breadcrumb {
+  visibility: hidden;
+}
+
+.editor-panel--stream-primary[data-labels-in-toolbar] {
+  --stream-header-top: calc((var(--workspace-corner-height) - var(--stream-header-height)) / 2);
+  --stream-content-top: var(--workspace-corner-height);
+}
+
+[data-labels-in-toolbar] .stream-column-header {
+  pointer-events: none;
+}
+
+/* On phones the two tabs keep their full touch areas as the tools slide away. */
+.editor-panel--stream-tabs {
+  --stream-header-height: 2.75rem;
+}
+
+.workspace-layout:has(.editor-panel--stream-tabs) {
+  --stream-tools-duration: 150ms;
+}
+
+.workspace-layout:has(.editor-panel--stream-tabs) :is(.workspace-sidebar-controls, .workspace-corner-controls, .editor-panel-chrome, .stream-toolbar-backdrop) {
+  transition: translate var(--stream-tools-duration) ease-out, visibility var(--stream-tools-duration);
+}
+
+.workspace-layout:has(.editor-panel--stream-tabs[data-tools-hidden]) :is(.workspace-sidebar-controls, .workspace-corner-controls, .editor-panel-chrome, .stream-toolbar-backdrop) {
+  translate: 0 calc(-1 * var(--workspace-corner-height));
+}
+
+.workspace-layout:has(.editor-panel--stream-tabs[data-tools-hidden]) :is(.workspace-sidebar-controls, .workspace-corner-controls, .editor-panel-chrome) {
+  visibility: hidden;
+}
+
+.editor-panel--stream-tabs .stream-column-header {
+  transition: top var(--stream-tools-duration) ease-out;
+}
+
+.editor-panel--stream-tabs .stream-day-entry {
+  scroll-margin-top: var(--stream-header-height);
+}
+
+.editor-panel--stream-tabs[data-tools-hidden] {
+  --stream-header-top: 0px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-layout:has(.editor-panel--stream-tabs) {
+    --stream-tools-duration: 0ms;
+  }
 }
 
 .scratchpad {
@@ -1993,12 +2084,45 @@ h2 {
 .scratchpad,
 .linked-ref-row {
   --writing-inset: 16px;
+  --writing-surface: color-mix(in srgb, var(--ink) 4%, var(--bg));
   border-radius: 10px;
-  background: color-mix(in srgb, var(--ink) 4%, var(--bg));
+  background: var(--writing-surface);
 }
 
 [data-theme="dark"] :is(.scratchpad, .linked-ref-row) {
-  background: color-mix(in srgb, black 19%, var(--bg));
+  --writing-surface: color-mix(in srgb, black 19%, var(--bg));
+}
+
+[data-pad-in-toolbar] .scratchpad {
+  margin-top: 0;
+  overflow: visible;
+  background: transparent;
+}
+
+[data-pad-in-toolbar] .scratchpad-toggle {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  width: max-content;
+  height: var(--workspace-corner-height);
+  margin-left: var(--stream-title-inset);
+  gap: 6px;
+  padding: 0;
+}
+
+[data-pad-in-toolbar] .scratchpad-toggle:hover {
+  color: var(--ink);
+}
+
+[data-pad-in-toolbar] .scratchpad-surface {
+  margin-top: 4px;
+  overflow: hidden;
+  background: var(--writing-surface);
+  border-radius: inherit;
+}
+
+[data-pad-in-toolbar] .scratchpad-text {
+  padding: 6px var(--writing-inset) 2px;
 }
 
 .scratchpad-toggle {
@@ -2184,7 +2308,7 @@ h2 {
 
 .stream-column-header {
   position: sticky;
-  top: 0;
+  top: var(--stream-header-top);
   z-index: 3;
   height: var(--stream-header-height);
   background: var(--bg);
@@ -2203,7 +2327,7 @@ h2 {
   flex-direction: column;
   gap: 8px;
   padding: 11px 0;
-  scroll-margin-top: 0;
+  scroll-margin-top: var(--stream-content-top);
   transition:
     padding 220ms ease,
     opacity 280ms ease,
@@ -2225,7 +2349,6 @@ h2 {
 }
 
 .stream-day-entry--focused {
-  scroll-margin-top: 0;
   opacity: 1;
 }
 
@@ -2247,7 +2370,7 @@ h2 {
 
 .stream-day-entry--focused .stream-day-entry-header {
   position: sticky;
-  top: var(--stream-header-height);
+  top: var(--stream-content-top);
   z-index: 2;
   background: var(--bg);
 }
@@ -2426,6 +2549,14 @@ h2 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.editor-panel--stream-primary .stream-panel-label > span {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
 }
 
 @media (prefers-reduced-motion: reduce) {

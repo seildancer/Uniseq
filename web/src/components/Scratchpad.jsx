@@ -225,6 +225,8 @@ export default function Scratchpad({ onError }) {
   }
 
   function collapse() {
+    // Keep the toggle reachable when collapsing a partially scrolled pad.
+    scratchpadRef.current.parentElement.scrollTop = 0;
     toggleRef.current.focus({ preventScroll: true });
     setExpanded(false);
   }

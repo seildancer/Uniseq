@@ -22,6 +22,7 @@ export default function StreamWorkspace({
   streamSelection,
   selectedStreamDate,
   isMobile = false,
+  autoHideToolbar = false,
   isKeyboardVisible = false,
   orderedStreamNames,
   dualStreamNames,
@@ -61,6 +62,9 @@ export default function StreamWorkspace({
   const [streamMenuOpenFor, setStreamMenuOpenFor] = useState(null);
   const [deleteConfirmStream, setDeleteConfirmStream] = useState(null);
   const [streamDragState, setStreamDragState] = useState(null);
+  const isDual = streamSelection?.kind === "stream_dual";
+  const hasScratchpad = isDual || PRIMARY_STREAM_NAMES.includes(streamSelection?.streamName);
+  const wideTabs = autoHideToolbar && isDual && dualStreamNames.length > 1;
 
   useEffect(() => {
     return () => {
@@ -177,31 +181,6 @@ export default function StreamWorkspace({
     }
     onSelectStreamDual(nextSelection.dateName);
   }
-
-  const streamEditor = streamSelection
-    ? (() => {
-      const streamNames = streamSelection.kind === "stream_dual"
-        ? dualStreamNames
-        : [streamSelection.streamName];
-
-      const editorProps = {
-        isMobile,
-        selectedDate: selectedStreamDate,
-        streamNames,
-        streamPagesByDate,
-        pages: regularPages,
-        reloads: streamReloads,
-        scrollContainerRef: editorScrollRef,
-        onNavigate: onNavigatePage,
-        onError,
-        onRefresh,
-        diaryPrivacy,
-        hideEmptyDates,
-      };
-
-      return <StreamView {...editorProps} />;
-    })()
-    : null;
 
   function clearPendingStreamDragState() {
     if (dragLongPressTimerRef.current) {
@@ -618,7 +597,12 @@ export default function StreamWorkspace({
 
       {streamSelection ? (
         <section
-          className={`editor-panel editor-panel--stream${isKeyboardVisible ? " editor-panel--keyboard-visible" : ""}`}
+          className={[
+            "editor-panel editor-panel--stream",
+            hasScratchpad && "editor-panel--stream-primary",
+            wideTabs && "editor-panel--stream-tabs",
+            isKeyboardVisible && "editor-panel--keyboard-visible",
+          ].filter(Boolean).join(" ")}
           inert={editorInert ? "" : undefined}
         >
           {panelChrome(breadcrumbItemsForStreamSelection(streamSelection))}
@@ -627,10 +611,27 @@ export default function StreamWorkspace({
               ref={editorScrollRef}
               className={`editor-panel-scroll${isKeyboardVisible ? " editor-panel-scroll--keyboard-visible" : ""}`}
             >
-              {(streamSelection.kind === "stream_dual" || PRIMARY_STREAM_NAMES.includes(streamSelection.streamName)) && (
-                <Scratchpad key={workspaceRoot} onError={onError} />
+              {hasScratchpad && (
+                <>
+                  <div className="stream-toolbar-backdrop" aria-hidden="true" onMouseDown={onWindowDrag} />
+                  <Scratchpad key={workspaceRoot} onError={onError} />
+                </>
               )}
-              {streamEditor}
+              <StreamView
+                isMobile={isMobile}
+                autoHideToolbar={wideTabs && sidebarCollapsed && !editorInert}
+                selectedDate={selectedStreamDate}
+                streamNames={isDual ? dualStreamNames : [streamSelection.streamName]}
+                streamPagesByDate={streamPagesByDate}
+                pages={regularPages}
+                reloads={streamReloads}
+                scrollContainerRef={editorScrollRef}
+                onNavigate={onNavigatePage}
+                onError={onError}
+                onRefresh={onRefresh}
+                diaryPrivacy={diaryPrivacy}
+                hideEmptyDates={hideEmptyDates}
+              />
             </div>
           </div>
         </section>

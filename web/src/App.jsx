@@ -4600,6 +4600,7 @@ export default function App() {
                 streamSelection={streamSelection}
                 selectedStreamDate={selectedStreamDate}
                 isMobile={isMobile}
+                autoHideToolbar={isMobile && !showDesktopWindowControls}
                 isKeyboardVisible={isKeyboardVisible}
                 orderedStreamNames={orderedStreamNames}
                 dualStreamNames={dualStreamNames}

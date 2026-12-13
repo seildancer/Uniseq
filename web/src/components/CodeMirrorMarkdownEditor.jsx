@@ -19,14 +19,25 @@ import { markdownExtras } from "../plugins/markdownExtras";
 import { noteMarkdownKeymap } from "../plugins/markdownKeymap";
 
 // CodeMirror scrolls the caret independently of the browser's scroll padding.
-const streamHeaderMargins = EditorView.coveredMargins.of(({ dom }) => {
+const streamHeaderMargins = EditorView.coveredMargins.of((view) => {
+  const { dom } = view;
   const labels = dom.closest(".stream-dual-wrap")?.querySelector(".stream-column-header");
   if (!labels) return null;
+  const scroll = labels.closest(".editor-panel-scroll");
+  const toolbar = scroll?.querySelector(".stream-toolbar-backdrop");
   const date = dom.closest(".stream-day-entry--focused")?.querySelector(".stream-day-entry-header");
-  return {
-    elt: labels,
-    top: Math.max(labels.getBoundingClientRect().bottom, date?.getBoundingClientRect().bottom ?? 0),
-  };
+  let top = Math.max(labels.getBoundingClientRect().bottom, date?.getBoundingClientRect().bottom ?? 0);
+  if (toolbar) {
+    // Scrolling the caret upward can bring the tools back after this measurement.
+    let covered = toolbar.offsetHeight;
+    if (scroll.closest(".editor-panel--stream-tabs")) {
+      covered += labels.offsetHeight + (date?.offsetHeight ?? 0);
+      // Leave the gap above the first line so its date also clears the tabs.
+      if (date && view.state.selection.main.head === 0) covered += view.defaultLineHeight;
+    }
+    top = Math.max(top, scroll.getBoundingClientRect().top + covered);
+  }
+  return { elt: labels, top };
 });
 
 export default function CodeMirrorMarkdownEditor({

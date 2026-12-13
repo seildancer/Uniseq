@@ -3,6 +3,7 @@ import { NoteNavigationContext } from "../WorkspaceContext.js";
 import StreamSingleEditor from "./StreamSingleEditor";
 import DiaryPrivacyEditor from "./DiaryPrivacyEditor.jsx";
 import { useLazyStreamDateRange } from "../hooks/useLazyStreamDateRange.js";
+import { useStreamToolbar } from "../hooks/useStreamToolbar.js";
 import { compareDateNames, formatDateLabel, maxDateName, todayDateName } from "../utils/streamDates.js";
 import {
   dateHasAnyStreamContent,
@@ -17,6 +18,7 @@ function preferredScrollBehavior() {
 
 export default function StreamView({
   isMobile = false,
+  autoHideToolbar = false,
   selectedDate,
   streamNames,
   streamPagesByDate,
@@ -34,6 +36,8 @@ export default function StreamView({
   const sourceTarget = useContext(NoteNavigationContext)?.target;
   const { diaryBlurEnabled } = diaryPrivacy;
   const labelId = useId();
+  const streamsRef = useRef(null);
+  const beginDateJump = useStreamToolbar(streamsRef, streamNames, { isMobile, autoHideToolbar });
   const dayListRef = useRef(null);
   const [visibleColumn, setVisibleColumn] = useState(0);
   const [focusedEditor, setFocusedEditor] = useState(null);
@@ -141,6 +145,7 @@ export default function StreamView({
     if (dateName === visibleDates[0] && scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior });
     } else {
+      beginDateJump();
       node.scrollIntoView({ block: "start", behavior });
     }
   }
@@ -294,7 +299,7 @@ export default function StreamView({
   }
 
   return (
-    <div className={`stream-dual-wrap${isMobile ? " stream-dual-wrap--mobile" : ""}`}>
+    <div ref={streamsRef} className={`stream-dual-wrap${isMobile ? " stream-dual-wrap--mobile" : ""}`}>
       <div className="stream-column-header">
         {streamNames.map((streamName, index) => (
           <div key={streamName} className="stream-panel-label">
