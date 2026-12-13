@@ -109,6 +109,16 @@ fn new_device_restores_scoped_chat_with_sources_memory_and_workspace_files() {
     crate::write_workspace_file(&a, "pages/Design.md", "- Project");
     crate::write_workspace_file(&a, "work/2026_05_18.md", "- 결정 [[Design]]");
     crate::write_workspace_file(&a, "uniseq/scratchpad.md", "scratch");
+    crate::write_workspace_file(
+        &a,
+        "uniseq/page-order.json",
+        r#"{"sibling_order_by_parent":{}}"#,
+    );
+    crate::write_workspace_file(
+        &a,
+        crate::STREAM_ORDER_PATH,
+        r#"["work", "journals", "diary"]"#,
+    );
     crate::write_workspace_file(&a, "uniseq/ai/user-notes.md", "my notes");
     crate::write_workspace_file(&a, "attachments/example.txt", "attachment");
     crate::write_workspace_file(&a, "uniseq/ai/.cache/vectors.sqlite", "not shared");
@@ -154,8 +164,13 @@ fn new_device_restores_scoped_chat_with_sources_memory_and_workspace_files() {
     assert_eq!(pulled.pulled, files.len());
     assert_eq!(read_ai_chat_session(&b, "chat").unwrap(), saved);
     assert_eq!(read_ai_chat_memory(&b).unwrap(), "Workspace context");
+    assert_eq!(
+        crate::read_stream_order(&b).unwrap(),
+        ["work", "journals", "diary"]
+    );
     for path in [
         "uniseq/scratchpad.md",
+        "uniseq/page-order.json",
         "uniseq/ai/user-notes.md",
         "attachments/example.txt",
         "work/2026_05_18.md",

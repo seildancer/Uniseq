@@ -1882,8 +1882,12 @@ export default function App() {
       setPages(allPages);
       setStreamNames(allStreamNames);
       setPageOrderByParent(order.sibling_order_by_parent ?? {});
+      setStreamOrder((current) => {
+        const next = order.stream_order ?? [];
+        return current.length === next.length && next.every((name, i) => name === current[i]) ? current : next;
+      });
     });
-    return { allPages, allStreamNames };
+    return { allPages, allStreamNames, streamOrder: order.stream_order };
   }
 
   function openSearchResult(result) {
@@ -1891,8 +1895,21 @@ export default function App() {
     closeModal();
   }
 
-  function streamOrderStorageKey(rootPath) {
-    return `${STREAM_ORDER_STORAGE_KEY_PREFIX}${rootPath}`;
+  async function restoreLegacyStreamOrder(rootPath, lists) {
+    if (lists.streamOrder != null) return;
+    let saved;
+    try {
+      saved = JSON.parse(localStorage.getItem(`${STREAM_ORDER_STORAGE_KEY_PREFIX}${rootPath}`));
+    } catch {
+      return;
+    }
+    if (!Array.isArray(saved) || !saved.length) return;
+    const order = orderStreamNamesForDisplay(lists.allStreamNames, saved);
+    const defaults = orderStreamNamesForDisplay(lists.allStreamNames);
+    // The old app stored even the default order. Only migrate custom choices.
+    if (order.some((name, index) => name !== defaults[index])) {
+      await handleReorderStreams(order, rootPath, true);
+    }
   }
 
   const loadPageContentSeqRef = useRef(0);
@@ -2030,6 +2047,8 @@ export default function App() {
     setLoadedPageId(null);
     const lists = await loadWorkspaceLists();
     if (!lists) return false;
+    await restoreLegacyStreamOrder(openedWorkspace.root_path, lists);
+    if (workspaceSession !== workspaceSessionRef.current) return false;
     const status = await invoke("sync_status").catch(() => null);
     if (workspaceSession !== workspaceSessionRef.current) return false;
     setSyncStatus(status);
@@ -2448,6 +2467,9 @@ export default function App() {
     try {
       await invoke("delete_stream", { streamName });
       transformSelectionHistory((entry) => replaceDeletedStreamSelectionEntry(entry, streamName));
+      if (streamOrder.includes(streamName)) {
+        await handleReorderStreams(orderedStreamNames.filter((name) => name !== streamName));
+      }
       await loadWorkspaceLists();
       if (
         streamSelection?.kind === "stream_single" &&
@@ -2460,8 +2482,17 @@ export default function App() {
     }
   }
 
-  function handleReorderStreams(nextOrderedStreamNames) {
-    setStreamOrder(nextOrderedStreamNames);
+  async function handleReorderStreams(order, root = workspaceRoot, migrate = false) {
+    const session = workspaceSessionRef.current;
+    try {
+      const saved = await invoke("set_stream_order", { root: root.replaceAll("\\", "/"), order, migrate });
+      if (session === workspaceSessionRef.current) setStreamOrder(saved);
+    } catch (error) {
+      if (session === workspaceSessionRef.current) {
+        if (migrate) setStreamOrder(order);
+        setActionError(normalizeError(error));
+      }
+    }
   }
 
   function openNewPage() {
@@ -3338,7 +3369,7 @@ export default function App() {
         streamName: modal.streamName,
         newStreamName: trimmedName,
       });
-      setStreamOrder((current) => current.map((name) => (
+      await handleReorderStreams(orderedStreamNames.map((name) => (
         name === modal.streamName ? trimmedName : name
       )));
       transformSelectionHistory((entry) => remapStreamSelectionEntry(entry, modal.streamName, trimmedName));
@@ -3907,39 +3938,18 @@ export default function App() {
   }, [onboardingTab]);
 
   useEffect(() => {
-    if (!workspace?.root_path) {
-      setStreamOrder([]);
-      return;
-    }
-
-    try {
-      const stored = JSON.parse(localStorage.getItem(streamOrderStorageKey(workspace.root_path)) ?? "[]");
-      setStreamOrder(Array.isArray(stored) ? stored.filter((value) => typeof value === "string") : []);
-    } catch {
-      setStreamOrder([]);
-    }
-  }, [workspace?.root_path]);
-
-  useEffect(() => {
-    if (!workspace?.root_path || streamNames.length === 0) {
-      return;
-    }
-
-    const normalizedOrder = orderStreamNamesForDisplay(streamNames, streamOrder);
-    const hasChanged =
-      normalizedOrder.length !== streamOrder.length
-      || normalizedOrder.some((streamName, index) => streamName !== streamOrder[index]);
-
-    if (hasChanged) {
-      setStreamOrder(normalizedOrder);
-      return;
-    }
-
-    localStorage.setItem(
-      streamOrderStorageKey(workspace.root_path),
-      JSON.stringify(normalizedOrder),
-    );
-  }, [streamNames, streamOrder, workspace?.root_path]);
+    if (mode !== "workspace" || !workspaceRoot) return;
+    let active = true;
+    const subscription = listen("workspace-order-changed", ({ payload }) => {
+      if (active && payload === workspaceRoot.replaceAll("\\", "/")) {
+        void loadWorkspaceLists().catch((error) => setActionError(normalizeError(error)));
+      }
+    });
+    return () => {
+      active = false;
+      void subscription.then((stop) => stop(), () => {});
+    };
+  }, [mode, workspaceRoot]);
 
   useEffect(() => {
     if (!Number.isFinite(sidebarWidth)) {

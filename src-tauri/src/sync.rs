@@ -2365,6 +2365,14 @@ fn apply_remote_file(
     if scratchpad && let Some(app) = app {
         let _ = app.emit("scratchpad-changed", super::workspace_path_to_string(root));
     }
+    if matches!(path, super::STREAM_ORDER_PATH | "uniseq/page-order.json")
+        && let Some(app) = app
+    {
+        let _ = app.emit(
+            "workspace-order-changed",
+            super::workspace_path_to_string(root),
+        );
+    }
     Ok(true)
 }
 

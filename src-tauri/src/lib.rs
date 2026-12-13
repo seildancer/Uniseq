@@ -29,6 +29,7 @@ mod sync_editor;
 const LAST_WORKSPACE_FILE_NAME: &str = "last-workspace.txt";
 const PENDING_REMOTE_WORKSPACE_FILE_NAME: &str = "pending-remote-workspace.txt";
 const PAGE_ORDER_FILE_NAME: &str = "page-order.json";
+const STREAM_ORDER_PATH: &str = "uniseq/stream-order.json";
 const SCRATCHPAD_PATH: &str = "uniseq/scratchpad.md";
 const SCRATCHPAD_EDITOR_ID: &str = "scratchpad";
 const OLD_PAGE_ORDER_STORE_FILE_NAME: &str = "workspace-page-order.json";
@@ -128,6 +129,7 @@ struct PageContentDto {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct PageOrderDto {
     sibling_order_by_parent: BTreeMap<String, Vec<String>>,
+    stream_order: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -671,12 +673,36 @@ impl WorkspaceController {
             !workspace_page_order_path(&workspace_root).exists();
         let workspace_order = read_workspace_page_order(app, &workspace_root)?;
         let normalized = normalize_workspace_page_order(&workspace_order, &pages);
-        if should_materialize_workspace_order || normalized != workspace_order {
+        // A pulled order can arrive before the corresponding notes. Normalizing
+        // the visible list must not remove those still-in-flight entries on disk.
+        if should_materialize_workspace_order {
             write_workspace_page_order(&workspace_root, &normalized)?;
         }
         Ok(PageOrderDto {
             sibling_order_by_parent: normalized.sibling_order_by_parent,
+            stream_order: read_stream_order(&workspace_root),
         })
+    }
+
+    fn set_stream_order(
+        &self,
+        root: &str,
+        order: Vec<String>,
+        migrate: bool,
+    ) -> CommandResult<Vec<String>> {
+        let workspace = self.session()?.workspace_root();
+        if workspace_path_to_string(&workspace) != root {
+            return Err(ErrorDto::no_workspace_open());
+        }
+        let path = workspace.join(STREAM_ORDER_PATH);
+        // A pull can deliver the other device's order during first-time migration.
+        if migrate && path.try_exists().map_err(|e| ErrorDto::io(&path, &e))? {
+            return Ok(read_stream_order(&workspace).unwrap_or_default());
+        }
+        let bytes = serde_json::to_vec_pretty(&order).map_err(|e| ErrorDto::sync(e.to_string()))?;
+        sync::write_file_atomically(&path, &bytes).map_err(ErrorDto::from)?;
+        self.notify_local_write(vec![PathBuf::from(STREAM_ORDER_PATH)]);
+        Ok(order)
     }
 
     fn page_summary(&self, page_id: String) -> CommandResult<PageSummaryDto> {
@@ -2759,6 +2785,20 @@ fn page_order(state: State<'_, AppState>, app: AppHandle) -> CommandResult<PageO
 }
 
 #[tauri::command]
+fn set_stream_order(
+    state: State<'_, AppState>,
+    root: String,
+    order: Vec<String>,
+    migrate: bool,
+) -> CommandResult<Vec<String>> {
+    state
+        .controller
+        .lock()
+        .unwrap()
+        .set_stream_order(&root, order, migrate)
+}
+
+#[tauri::command]
 fn page_summary(state: State<'_, AppState>, page_id: String) -> CommandResult<PageSummaryDto> {
     state.controller.lock().unwrap().page_summary(page_id)
 }
@@ -3289,6 +3329,7 @@ pub fn run() {
             find_empty_pages,
             all_streams,
             page_order,
+            set_stream_order,
             page_summary,
             page_detail,
             page_content,
@@ -4273,20 +4314,22 @@ fn read_workspace_page_order(
     }
 }
 
+// Optional display metadata must never block opening the user's notes.
+fn read_stream_order(root: &Path) -> Option<Vec<String>> {
+    serde_json::from_slice(&fs::read(root.join(STREAM_ORDER_PATH)).ok()?).ok()
+}
+
 fn write_workspace_page_order(
     workspace_root: &Path,
     workspace_order: &WorkspacePageOrder,
 ) -> CommandResult<()> {
     let path = workspace_page_order_path(workspace_root);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| ErrorDto::io(parent, &error))?;
-    }
     let contents = serde_json::to_string_pretty(workspace_order).map_err(|error| ErrorDto {
         code: "page_order_store_invalid",
         message: format!("failed to serialize workspace page order: {error}"),
         path: Some(workspace_path_to_string(&path)),
     })?;
-    fs::write(&path, contents).map_err(|error| ErrorDto::io(&path, &error))
+    sync::write_file_atomically(&path, contents.as_bytes()).map_err(ErrorDto::from)
 }
 
 fn read_old_page_order_store(app: &AppHandle) -> CommandResult<PageOrderStore> {
@@ -4982,6 +5025,31 @@ mod tests {
 
         controller.close_workspace();
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn stream_order_migration_respects_existing_preferences_and_workspace_switches() {
+        let root = unique_temp_dir("uniseq-stream-order");
+        fs::create_dir_all(&root).unwrap();
+        let mut controller = WorkspaceController::default();
+        let root_name = workspace_path_to_string(&root);
+        controller.open_workspace(root_name.clone()).unwrap();
+        let order = vec!["diary".to_owned(), "journals".to_owned()];
+        let other = vec!["journals".to_owned(), "diary".to_owned()];
+        assert!(read_stream_order(&root).is_none());
+        let save = |names: &[String], migrate| {
+            controller.set_stream_order(&root_name, names.to_vec(), migrate).unwrap()
+        };
+        assert_eq!(save(&order, true), order);
+        assert_eq!(save(&other, true), order);
+        assert!(controller
+            .set_stream_order("other", other.clone(), false)
+            .is_err());
+        assert_eq!(read_stream_order(&root), Some(order));
+        save(&other, false);
+        assert_eq!(read_stream_order(&root), Some(other));
+        controller.close_workspace();
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
