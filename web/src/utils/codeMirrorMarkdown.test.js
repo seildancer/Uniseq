@@ -6,6 +6,7 @@ import { EditorState } from "@codemirror/state";
 import { dedentNote, indentNote, noteMarkdownKeymap } from "../plugins/markdownKeymap.js";
 import { activeMarkdownBlock, thoughtCardLines, toEditorBlockSpans } from "../plugins/markdownBlockHighlight.js";
 import { preserveMarkdownLineEndings, readMarkdown, replaceExternalMarkdown } from "./codeMirrorMarkdown.js";
+import { completePageReference, pageTriggerAtCursor } from "./pageAutocomplete.js";
 
 test("an empty editor has one writable card without inserting text", () => {
   const { doc } = EditorState.create();
@@ -211,6 +212,59 @@ test("toolbar indentation aligns numbered items and their children with the pare
   assert.equal(readMarkdown(view.state), "10. First\n    11. Parent\n        - Child");
   assert.equal(dedentNote(view), true);
   assert.equal(readMarkdown(view.state), source);
+});
+
+test("a tap accepts a tag during Android composition and keeps the surrounding note intact", () => {
+  const prefix = "첫 줄\n여행 #서";
+  const view = editor(prefix + " 일정\n\n\n다음 기록");
+  view.dispatch({ selection: { anchor: prefix.length } });
+  view.hasFocus = true;
+  view.compositionStarted = true;
+  const context = {};
+  let attached = context;
+  view.contentDOM = {
+    get editContext() { return attached; },
+    set editContext(value) {
+      attached = value;
+      if (!value) view.compositionStarted = false;
+    },
+  };
+  const trigger = pageTriggerAtCursor(view);
+  assert.equal(completePageReference(view, trigger, "서울여행"), true);
+  assert.equal(view.compositionStarted, false);
+  assert.equal(attached, context);
+  assert.equal(readMarkdown(view.state), "첫 줄\n여행 #서울여행 일정\n\n\n다음 기록");
+  assert.equal(view.state.selection.main.head, "첫 줄\n여행 #서울여행".length);
+  assert.equal(undo(view), true);
+  assert.equal(readMarkdown(view.state), prefix + " 일정\n\n\n다음 기록");
+});
+
+test("a wiki link can be accepted while native contenteditable is composing", () => {
+  const view = editor("See [[여");
+  view.dispatch({ selection: { anchor: view.state.doc.length } });
+  view.hasFocus = true;
+  view.compositionStarted = true;
+  view.contentDOM = { blur() { view.hasFocus = false; view.compositionStarted = false; } };
+  view.focus = () => { view.hasFocus = true; };
+  assert.equal(completePageReference(view, pageTriggerAtCursor(view), "여행/준비"), true);
+  assert.equal(view.hasFocus, true);
+  assert.equal(view.compositionStarted, false);
+  assert.equal(readMarkdown(view.state), "See [[여행/준비]]");
+});
+
+test("a stale completion cannot replace a different trigger or a changed IME query", () => {
+  const view = editor("#서 #서");
+  view.hasFocus = true;
+  view.dispatch({ selection: { anchor: 2 } });
+  const trigger = pageTriggerAtCursor(view);
+  view.dispatch({ selection: { anchor: 5 } });
+  assert.equal(completePageReference(view, trigger, "서울"), false);
+  view.dispatch({ selection: { anchor: 2 } });
+  view.compositionStarted = true;
+  view.contentDOM = { blur() { view.dispatch({ changes: { from: 1, to: 2, insert: "선" } }); } };
+  view.focus = () => {};
+  assert.equal(completePageReference(view, trigger, "서울"), false);
+  assert.equal(readMarkdown(view.state), "#선 #서");
 });
 
 test("editing text preserves existing CRLF and mixed line endings", () => {

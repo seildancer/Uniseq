@@ -1,22 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { EditorSelection } from "@codemirror/state";
 import { invoke } from "@tauri-apps/api/core";
 import pageLeafName from "../utils/pageLeafName";
 import { pageRefBody, pageRefLabel } from "../utils/pageRefs.js";
-import { isSelectionInsideCode } from "../utils/autocompleteCodeGuards.js";
-
-function detectTagTrigger(text) {
-  const bracketMatch = text.match(/\[\[([^\]]*)$/);
-  if (bracketMatch) {
-    return { kind: "bracket", query: bracketMatch[1], triggerStart: bracketMatch.index };
-  }
-  const hashMatch = text.match(/#([\p{L}\p{N}_/.-]*)$/u);
-  if (hashMatch) {
-    return { kind: "hash", query: hashMatch[1], triggerStart: hashMatch.index };
-  }
-  return null;
-}
+import { completePageReference, pageTriggerAtCursor } from "../utils/pageAutocomplete.js";
 
 export default function AutocompleteEditor({
   get,
@@ -31,6 +18,7 @@ export default function AutocompleteEditor({
   const checkFrameRef = useRef(null);
   const rootRef = useRef(null);
   const dropdownRef = useRef(null);
+  const finishingCompositionRef = useRef(false);
 
   function clearAutocomplete() {
     cancelAnimationFrame(checkFrameRef.current);
@@ -38,22 +26,9 @@ export default function AutocompleteEditor({
     setAutocomplete(null);
   }
 
-  function getBlockInfo() {
-    const view = get();
-    if (!view || !view.hasFocus || view.state.readOnly) return null;
-    if (isSelectionInsideCode(view.state)) return null;
-    const { from, empty } = view.state.selection.main;
-    if (!empty) return null;
-    const blockStart = view.state.doc.lineAt(from).from;
-    const textBefore = view.state.sliceDoc(blockStart, from);
-    return { view, from, blockStart, textBefore };
-  }
-
   function checkAutocomplete() {
-    const info = getBlockInfo();
-    if (!info) { setAutocomplete(null); return; }
-    const { view, from, blockStart, textBefore } = info;
-    const trigger = detectTagTrigger(textBefore);
+    const view = get();
+    const trigger = pageTriggerAtCursor(view);
     if (!trigger) { setAutocomplete(null); return; }
     const q = trigger.query.toLowerCase();
     const suggestions = pages
@@ -66,13 +41,13 @@ export default function AutocompleteEditor({
       .slice(0, 8);
     const createName = suggestions.length === 0 && trigger.query.length > 0 ? trigger.query : null;
     if (!suggestions.length && !createName) { setAutocomplete(null); return; }
-    const coords = view.coordsAtPos(from);
+    const coords = view.coordsAtPos(trigger.to);
     if (!coords) { setAutocomplete(null); return; }
     setAutocomplete((prev) => {
       const maxIdx = suggestions.length - 1 + (createName ? 1 : 0);
-      const sameStart = prev?.blockStart === blockStart && prev?.triggerStart === trigger.triggerStart;
+      const sameStart = prev?.trigger.from === trigger.from && prev.trigger.kind === trigger.kind;
       return {
-        trigger, suggestions, createName, blockStart, triggerStart: trigger.triggerStart,
+        trigger, suggestions, createName,
         activeIdx: sameStart ? Math.min(prev.activeIdx, maxIdx) : 0,
         coords: { top: coords.bottom, left: coords.left },
       };
@@ -99,25 +74,18 @@ export default function AutocompleteEditor({
   }, [refreshAutocompleteRef]);
 
   function applyAutocomplete(page) {
-    const info = getBlockInfo();
-    if (!info) return false;
-    const { view, from, blockStart, textBefore } = info;
-    const trigger = detectTagTrigger(textBefore);
-    if (view.compositionStarted || !trigger || trigger.query !== autocomplete.trigger.query
-      || trigger.kind !== autocomplete.trigger.kind || blockStart !== autocomplete.blockStart
-      || trigger.triggerStart !== autocomplete.triggerStart) return false;
     const name = page ? pageRefBody(page.page_id) : autocomplete.createName;
-    if (!page && autocomplete.createName) {
-      invoke("create_page", { pageId: `pages:${autocomplete.createName}` }).catch(console.error);
+    // Native contenteditable may briefly blur to commit the IME. Keep this
+    // inside the current editing session, including its pending save.
+    finishingCompositionRef.current = true;
+    try {
+      if (!completePageReference(get(), autocomplete.trigger, name)) return false;
+    } finally {
+      finishingCompositionRef.current = false;
     }
-    const replacement = trigger.kind === "bracket" ? `[[${name}]]` : `#${name}`;
-    const start = blockStart + trigger.triggerStart;
-    view.dispatch({
-      changes: { from: start, to: from, insert: replacement },
-      selection: EditorSelection.cursor(start + replacement.length),
-      userEvent: "input.complete",
-    });
-    view.focus();
+    if (!page) {
+      invoke("create_page", { pageId: `pages:${name}` }).catch(console.error);
+    }
     clearAutocomplete();
     return true;
   }
@@ -157,10 +125,13 @@ export default function AutocompleteEditor({
       ref={rootRef}
       className={className}
       onMouseDown={focusEditorFromChrome}
-      onFocusCapture={() => onFocusChange?.(true)}
+      onFocusCapture={() => {
+        if (!finishingCompositionRef.current) onFocusChange?.(true);
+      }}
       onBlurCapture={(e) => {
         if (
-          e.currentTarget.contains(e.relatedTarget)
+          finishingCompositionRef.current
+          || e.currentTarget.contains(e.relatedTarget)
           || dropdownRef.current?.contains(e.relatedTarget)
         ) {
           return;
@@ -170,7 +141,9 @@ export default function AutocompleteEditor({
       }}
       onMouseUpCapture={scheduleAutocompleteCheck}
       onKeyDownCapture={(e) => {
-        if (!autocomplete || e.nativeEvent.isComposing || get()?.compositionStarted) return;
+        // Leave IME keystrokes alone. Android can keep a composition open even
+        // when the user explicitly taps a suggestion or uses a shortcut.
+        if (!autocomplete || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
         if (e.key === "ArrowDown") {
           e.preventDefault();
           e.stopPropagation();
@@ -182,7 +155,7 @@ export default function AutocompleteEditor({
           e.preventDefault();
           e.stopPropagation();
           setAutocomplete((prev) => ({ ...prev, activeIdx: Math.max(prev.activeIdx - 1, 0) }));
-        } else if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        } else if (!e.shiftKey && (e.key === "Enter" || e.key === "Tab")) {
           const isCreate = autocomplete.activeIdx === autocomplete.suggestions.length;
           if (applyAutocomplete(isCreate ? null : autocomplete.suggestions[autocomplete.activeIdx])) {
             e.preventDefault();
@@ -202,6 +175,13 @@ export default function AutocompleteEditor({
           className="autocomplete-dropdown"
           role="listbox"
           style={{ position: "fixed", top: autocomplete.coords.top + 4, left: autocomplete.coords.left }}
+          // Portal events still reach the page and stream handlers that focus
+          // the end of the editor. Keep the caret on the trigger until click.
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
         >
           {autocomplete.suggestions.map((page, i) => (
             <li
@@ -209,7 +189,8 @@ export default function AutocompleteEditor({
               ref={i === autocomplete.activeIdx ? activeItemRef : null}
               className={`autocomplete-item${i === autocomplete.activeIdx ? " autocomplete-item--active" : ""}`}
               role="option"
-              onMouseDown={(e) => { e.preventDefault(); applyAutocomplete(page); }}
+              aria-selected={i === autocomplete.activeIdx}
+              onClick={() => applyAutocomplete(page)}
             >
               <span className="autocomplete-item-title">{pageRefLabel(page)}</span>
               {page.title && page.title !== pageRefLabel(page) ? (
@@ -222,7 +203,8 @@ export default function AutocompleteEditor({
               ref={autocomplete.activeIdx === autocomplete.suggestions.length ? activeItemRef : null}
               className={`autocomplete-item autocomplete-item--create${autocomplete.activeIdx === autocomplete.suggestions.length ? " autocomplete-item--active" : ""}`}
               role="option"
-              onMouseDown={(e) => { e.preventDefault(); applyAutocomplete(null); }}
+              aria-selected={autocomplete.activeIdx === autocomplete.suggestions.length}
+              onClick={() => applyAutocomplete(null)}
             >
               <span className="autocomplete-item-title">+ Create "{autocomplete.createName}"</span>
             </li>
