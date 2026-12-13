@@ -4087,7 +4087,13 @@ code {
 .sync-conflict-toolbar div,
 .sync-diff-head div {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.sync-diff-head {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .sync-conflict-list {

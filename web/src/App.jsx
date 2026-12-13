@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { WorkspaceContext } from "./WorkspaceContext.js";
+import { NoteNavigationContext, WorkspaceContext } from "./WorkspaceContext.js";
 import Editor from "./Editor.jsx";
 import EditorBreadcrumb, { breadcrumbItemsForPageId } from "./components/EditorBreadcrumb.jsx";
 import AiChatPanel from "./components/AiChatPanel.jsx";
@@ -23,6 +23,7 @@ import {
   DEFAULT_AI_CHAT_MODEL,
   FALLBACK_AI_CHAT_MODELS,
   applyLoadedAiChatSession,
+  applySyncedAiChatSession,
   applyOpenedAiChatSession,
   beginAiChatResponse,
   appendAiChatDelta,
@@ -1060,6 +1061,15 @@ export default function App() {
   const aiChatOpenSeqRef = useRef(0);
   const aiChatRequestRef = useRef("");
   const aiChatCompletionRef = useRef(null);
+  const [syncedChat, setSyncedChat] = useState(null);
+  const [sourceTarget, setSourceTarget] = useState(null);
+  const noteNavigation = useMemo(() => ({
+    target: sourceTarget,
+    revealed(target, found) {
+      setSourceTarget((pending) => pending === target ? null : pending);
+      if (!found) showNotice("The note changed. Reopen the citation to try again.", "ai_source_changed");
+    },
+  }), [sourceTarget]);
 
   const mobileViewportStyle = useMemo(() => (
     isMobile
@@ -1080,6 +1090,10 @@ export default function App() {
   const regularPagesById = useMemo(() => new Map(regularPages.map((page) => [page.page_id, page])), [regularPages]);
   const pagesById = useMemo(() => new Map(pages.map((page) => [page.page_id, page])), [pages]);
   const selection = selectionHistoryState.entries[selectionHistoryState.index] ?? defaultStreamSelection();
+  useLayoutEffect(() => {
+    setSourceTarget((target) => target && target.root === workspaceRoot &&
+      areSelectionsEqual(target.selection, selection) ? target : null);
+  }, [selection, workspaceRoot]);
   const selectedPageId = selection.kind === "page" ? selection.pageId : "";
   const selectedPageIdRef = useRef(selectedPageId);
   selectedPageIdRef.current = selectedPageId;
@@ -1364,6 +1378,51 @@ export default function App() {
     }
   }
 
+  function markSyncedChat(id) {
+    if (id === aiChat.sessionId && !aiChat.isPrivate) setSyncedChat({ id, workspaceRoot });
+  }
+
+  useEffect(() => {
+    if (mode !== "workspace" || !workspaceRoot) return;
+    let active = true;
+    let timer;
+    const subscription = listen("ai-session-changed", ({ payload: [root, id] }) => {
+      if (!active || root !== workspaceRoot.replaceAll("\\", "/")) return;
+      markSyncedChat(id);
+      // A single pull can deliver many sessions.
+      clearTimeout(timer);
+      timer = setTimeout(refreshAiChatSessions, 150);
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      void subscription.then((stop) => stop(), () => {});
+    };
+  }, [mode, workspaceRoot, aiChat.sessionId, aiChat.isPrivate]);
+
+  useEffect(() => {
+    if (!syncedChat || aiChat.sending || aiChat.loadingSession) return;
+    const { id } = syncedChat;
+    if (aiChat.isPrivate || syncedChat.workspaceRoot !== workspaceRoot || id !== aiChat.sessionId) {
+      setSyncedChat(null);
+      return;
+    }
+    let active = true;
+    const seq = aiChatOpenSeqRef.current;
+    const apply = (session) => {
+      if (active && seq === aiChatOpenSeqRef.current) {
+        setAiChat((current) => applySyncedAiChatSession(current, id, session));
+      }
+    };
+    invoke("get_ai_chat_session", { sessionId: id, refreshOnly: true })
+      .then(apply, (error) => {
+        if (error?.code === "ai_chat_session_missing") apply(null);
+        else if (active) setActionError(normalizeError(error));
+      })
+      .finally(() => { if (active) setSyncedChat(null); });
+    return () => { active = false; };
+  }, [syncedChat, workspaceRoot, aiChat.sessionId, aiChat.isPrivate, aiChat.sending, aiChat.loadingSession]);
+
   function handleCloseAiChat() {
     setAiSplitRequested(false);
     setAiChat((current) => ({ ...current, isOpen: false }));
@@ -1579,6 +1638,33 @@ export default function App() {
     }
   }
 
+  async function handleOpenAiSource(source) {
+    const session = workspaceSessionRef.current;
+    const seq = aiChatOpenSeqRef.current;
+    const next = selectionForPageId(source.page_id);
+    if (!next) return;
+    const locked = isDiaryStream(next.streamName) && diaryPrivacy.diaryBlurEnabled;
+    if (locked) {
+      handleNavigateToPageId(source.page_id);
+      return;
+    }
+    try {
+      const passage = await invoke("resolve_ai_source", { root: workspaceRoot.replaceAll("\\", "/"), source });
+      if (session !== workspaceSessionRef.current || seq !== aiChatOpenSeqRef.current) return;
+      if (!passage) {
+        showNotice("This passage changed, was removed, or appears more than once.", "ai_source_missing");
+        return;
+      }
+      setSourceTarget({ root: workspaceRoot, pageId: source.page_id, selection: next, passage });
+      // Reopening the panel after a citation should return to this chat, even
+      // when the cited note is outside the original page's subtree.
+      setAiChat((current) => ({ ...current, navigationContextSpec: buildAiChatContextSpec(next) }));
+      handleNavigateToPageId(source.page_id);
+    } catch (error) {
+      if (session === workspaceSessionRef.current) setActionError(normalizeError(error));
+    }
+  }
+
   async function handleSubmitAiChat(event, retry = false) {
     event?.preventDefault();
     const latestUserMessage = retry ? aiChat.retryMessage : aiChat.draft.trim();
@@ -1643,6 +1729,7 @@ export default function App() {
           previewSummary: session.preview_summary ?? current.previewSummary,
           truncated: Boolean(session.truncated),
           messages: session.messages,
+          sources: session.sources ?? [],
           sending: false,
           stopping: false,
           requestId: "",
@@ -2635,13 +2722,21 @@ export default function App() {
     }
   }
 
-  async function resolveSyncConflict(path, resolution) {
+  async function resolveSyncConflict(path, resolution, expected = syncConflictDetail?.expected) {
     setBusyAction("resolve-sync");
     setActionError(null);
     try {
-      const summary = await invoke("resolve_sync_conflict", { path, resolution });
+      const summary = await invoke("resolve_sync_conflict", { path, resolution, expected });
       setSyncStatus(summary.status);
       setSyncConflictDetail(null);
+      if (path.startsWith("uniseq/ai/")) {
+        const id = path.match(/^uniseq\/ai\/sessions\/([^/]+)\.json$/)?.[1];
+        if (id && resolution !== "use_local") {
+          markSyncedChat(id);
+          void refreshAiChatSessions();
+        }
+        return;
+      }
       if (resolution === "use_remote") {
         await loadWorkspaceLists().catch(() => { });
         if (loadedPageId) {
@@ -2661,7 +2756,7 @@ export default function App() {
     for (const conflict of conflicts) {
       // Stop if the user closed the modal or if a later conflict fails.
       // eslint-disable-next-line no-await-in-loop
-      await resolveSyncConflict(conflict.path, resolution);
+      await resolveSyncConflict(conflict.path, resolution, conflict);
     }
     await loadSyncStatus().catch(() => { });
   }
@@ -4430,6 +4525,7 @@ export default function App() {
 
     return (
       <WorkspaceContext.Provider value={workspace.root_path}>
+        <NoteNavigationContext.Provider value={noteNavigation}>
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
           <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
           <div className={`workspace-corner-controls${showDesktopWindowControls ? " workspace-corner-controls--native" : ""}${aiChat.isOpen ? " workspace-corner-controls--chat-open" : ""}`}>
@@ -4754,6 +4850,8 @@ export default function App() {
                   previewSummary={aiChat.previewSummary}
                   truncated={aiChat.truncated}
                   messages={aiChat.messages}
+                  sources={aiChat.sources}
+                  onOpenSource={handleOpenAiSource}
                   draft={aiChat.draft}
                   apiKey={aiChat.apiKey}
                   keyLoading={aiChatKeyLoading}
@@ -5090,15 +5188,23 @@ export default function App() {
                                   <button
                                     className="secondary-button"
                                     type="button"
-                                    disabled={busyAction === "resolve-sync"}
+                                    disabled={busyAction === "resolve-sync" || syncConflictDetail.local_invalid || (syncConflictDetail.local_deleted && syncConflictDetail.remote_invalid)}
                                     onClick={() => void resolveSyncConflict(syncConflictDetail.path, "use_local")}
                                   >
-                                    Use local
+                                    {syncConflictDetail.local_deleted && syncConflictDetail.path.startsWith("uniseq/ai/") ? "Delete remote file" : "Use local"}
                                   </button>
+                                  {syncConflictDetail.path.startsWith("uniseq/ai/sessions/") &&
+                                    !syncConflictDetail.local_deleted && !syncConflictDetail.local_invalid &&
+                                    syncConflictDetail.remote_version != null && !syncConflictDetail.remote_invalid && (
+                                    <button className="secondary-button" type="button" disabled={busyAction === "resolve-sync"}
+                                      onClick={() => void resolveSyncConflict(syncConflictDetail.path, "keep_both_chats")}>
+                                      Keep both chats
+                                    </button>
+                                  )}
                                   <button
                                     className="primary-button"
                                     type="button"
-                                    disabled={busyAction === "resolve-sync"}
+                                    disabled={busyAction === "resolve-sync" || syncConflictDetail.remote_invalid}
                                     onClick={() => void resolveSyncConflict(syncConflictDetail.path, "use_remote")}
                                   >
                                     {syncConflictDetail.remote_version == null ? "Delete local file" : "Use remote"}
@@ -5380,6 +5486,7 @@ export default function App() {
           )}
           {renderSyncProgressOverlay()}
         </main>
+        </NoteNavigationContext.Provider>
       </WorkspaceContext.Provider>
     );
   }

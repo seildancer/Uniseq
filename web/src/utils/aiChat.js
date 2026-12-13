@@ -65,6 +65,7 @@ export function createClosedAiChatState(
     previewSummary: "",
     truncated: false,
     messages: [],
+    sources: [],
     draft: "",
     apiKey,
     model: normalizeAiChatModel(model),
@@ -132,10 +133,30 @@ export function applyLoadedAiChatSession(
     previewSummary: session?.preview_summary ?? "",
     truncated: Boolean(session?.truncated),
     messages: Array.isArray(session?.messages) ? session.messages : [],
+    sources: session?.sources ?? [],
     draft: "",
     apiKey,
     model: normalizeAiChatModel(model),
     error: "",
+  };
+}
+
+export function applySyncedAiChatSession(current, id, session) {
+  if (current.isPrivate || current.sending || current.loadingSession || current.sessionId !== id) return current;
+  return {
+    ...current,
+    sessionId: session?.session_id ?? "",
+    sessionTitle: session?.title ?? "New chat",
+    messages: session?.messages ?? [],
+    sources: session?.sources ?? [],
+    contextSpec: session?.context_spec ?? current.contextSpec,
+    previewSummary: session?.preview_summary ?? "",
+    truncated: Boolean(session?.truncated),
+    draft: current.draft || current.retryMessage,
+    retryMessage: "",
+    retryFromIndex: null,
+    responseStatus: "",
+    error: session ? "" : "This conversation was deleted on another device.",
   };
 }
 
@@ -233,4 +254,35 @@ export function appendAiChatDelta(state, requestId, delta) {
 
 export function shouldShowAiChatPreview(state) {
   return Boolean(state?.previewSummary);
+}
+
+// Only transform Markdown text, never links, code, or user-provided HTML.
+export function linkNoteCitations(node, sources) {
+  if (!node.children || ["a", "pre", "code", "button"].includes(node.tagName)) return;
+  node.children = node.children.flatMap((child) => {
+    if (child.type !== "text") {
+      linkNoteCitations(child, sources);
+      return [child];
+    }
+    return child.value.split(/(?<!\[)(\[[1-9]\d*\])(?!\])/).filter(Boolean).map((value) => {
+      const number = /^\[([1-9]\d*)\]$/.exec(value)?.[1];
+      const text = { type: "text", value };
+      if (!number || !sources[number - 1]) return text;
+      return {
+        type: "element", tagName: "button",
+        properties: { sourceNumber: Number(number) }, children: [text],
+      };
+    });
+  });
+}
+
+// CodeMirror uses UTF-16 offsets and a single unit per line ending. Recheck
+// the actual editor text because it can contain changes still waiting to save.
+export function sourceSelection(text, passage) {
+  if (!passage) return null;
+  const body = text.replaceAll("\r\n", "\n");
+  const excerpt = passage.replaceAll("\r\n", "\n");
+  const anchor = body.indexOf(excerpt);
+  if (anchor < 0 || body.indexOf(excerpt, anchor + 1) !== -1) return null;
+  return { anchor, head: anchor + excerpt.length };
 }

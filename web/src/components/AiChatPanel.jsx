@@ -9,7 +9,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import breaks from "remark-breaks";
 import gfm from "remark-gfm";
-import { aiChatScopeLabel, sameAiChatContext } from "../utils/aiChat.js";
+import { aiChatScopeLabel, linkNoteCitations, sameAiChatContext } from "../utils/aiChat.js";
 import "./AiChatPanel.css";
 import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
@@ -237,7 +237,19 @@ function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, model
   );
 }
 
-const ChatMessage = memo(function ChatMessage({ message, streaming, onSave }) {
+const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, sources, openSource }) {
+  const cite = !streaming && message.role === "assistant" && sources?.length > 0;
+  function Citation({ node, children }) {
+    const number = node.properties.sourceNumber;
+    const source = sources[number - 1];
+    const label = source.page_id.replace(/^(pages|stream):/, "").replaceAll("/", " / ");
+    return (
+      <button type="button" className="ai-citation" title={label}
+        aria-label={`Open source ${number}, ${label}`} onClick={() => openSource(source)}>
+        {children}
+      </button>
+    );
+  }
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const copyTimerRef = useRef(null);
@@ -260,7 +272,11 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave }) {
     <article className={`ai-message ai-message--${message.role}`}>
       <div className="ai-message-body">
         {message.content ? (
-          <ReactMarkdown remarkPlugins={markdownPlugins} components={markdownComponents}>
+          <ReactMarkdown
+            remarkPlugins={markdownPlugins}
+            rehypePlugins={cite ? [() => (tree) => linkNoteCitations(tree, sources)] : []}
+            components={cite ? { ...markdownComponents, button: Citation } : markdownComponents}
+          >
             {message.content}
           </ReactMarkdown>
         ) : (
@@ -308,6 +324,8 @@ export default function AiChatPanel({
   previewSummary,
   truncated,
   messages,
+  sources,
+  onOpenSource,
   draft,
   apiKey,
   keyLoading,
@@ -344,6 +362,9 @@ export default function AiChatPanel({
   onSaveToNote,
 }) {
   const dialogRef = useRef(null);
+  const sourceHandler = useRef(onOpenSource);
+  sourceHandler.current = onOpenSource;
+  const openSource = useCallback((source) => sourceHandler.current(source), []);
   const transcriptRef = useRef(null);
   const textareaRef = useRef(null);
   const desktopPreviousFocusRef = useRef(document.activeElement);
@@ -724,6 +745,8 @@ export default function AiChatPanel({
                       message.role === "assistant"
                     }
                     onSave={previewSave}
+                    sources={sources}
+                    openSource={openSource}
                   />
                 ))}
                 {error && canRetry && (

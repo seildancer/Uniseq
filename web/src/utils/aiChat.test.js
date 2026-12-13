@@ -10,6 +10,9 @@ import {
   createClosedAiChatState,
   applyOpenedAiChatSession,
   applyLoadedAiChatSession,
+  applySyncedAiChatSession,
+  linkNoteCitations,
+  sourceSelection,
   buildAiChatContextSpec,
   createOpeningAiChatState,
   normalizeAiChatModel,
@@ -20,6 +23,55 @@ import {
   sameAiChatContext,
   shouldStartAiChatForSelection,
 } from "./aiChat.js";
+
+test("synced chats keep drafts and scope, and never replace a private or running chat", () => {
+  const current = {
+    ...createClosedAiChatState(),
+    sessionId: "chat", draft: "unfinished", retryMessage: "retry",
+    contextSpec: { kind: "page", page_id: "pages:Old" },
+  };
+  const remote = {
+    session_id: "chat", title: "From laptop", messages: [{ role: "assistant", content: "Hi [1]" }],
+    context_spec: { kind: "stream_single", stream_name: "work" },
+    sources: [{ page_id: "stream:work/2026_05_20" }],
+  };
+  const updated = applySyncedAiChatSession(current, "chat", remote);
+  assert.equal(updated.draft, "unfinished");
+  assert.equal(updated.isOpen, false);
+  assert.deepEqual(updated.messages, remote.messages);
+  assert.deepEqual(updated.sources, remote.sources);
+  assert.deepEqual(updated.contextSpec, remote.context_spec);
+  const deleted = applySyncedAiChatSession(updated, "chat", null);
+  assert.equal(deleted.sessionId, "");
+  assert.equal(deleted.draft, "unfinished");
+  assert.deepEqual(deleted.sources, []);
+  assert.deepEqual(deleted.messages, []);
+  for (const change of [{ isPrivate: true }, { sending: true }, { loadingSession: true }, { sessionId: "elsewhere" }]) {
+    const other = { ...current, ...change };
+    assert.equal(applySyncedAiChatSession(other, "chat", remote), other);
+  }
+});
+
+test("citations require a known source, leave links, wiki syntax and code alone", () => {
+  const text = (value) => ({ type: "text", value });
+  const tree = {
+    children: [text("Result [1] [2] [400] [[2]] [0]"),
+      ...["a", "code", "pre", "button"].map((tagName) => ({ tagName, children: [text("[1]")] }))],
+  };
+  linkNoteCitations(tree, [{ page_id: "pages:A" }, { page_id: "pages:B" }]);
+  assert.deepEqual(tree.children.filter((n) => n.properties).map((n) => n.properties.sourceNumber), [1, 2]);
+  for (const node of tree.children.slice(-4)) assert.deepEqual(node.children, [text("[1]")]);
+  const legacy = { children: [text("[1]")] };
+  linkNoteCitations(legacy, []);
+  assert.deepEqual(legacy.children, [text("[1]")]);
+});
+
+test("citation selection checks the live note and accounts for Unicode and CRLF", () => {
+  assert.deepEqual(sourceSelection("🌿\r\n소스\r\n원문", "소스\n원문"), { anchor: 3, head: 8 });
+  assert.equal(sourceSelection("changed", "before"), null);
+  assert.equal(sourceSelection("abc\nabc", "abc"), null);
+  assert.equal(sourceSelection("abc", ""), null);
+});
 
 test("buildAiChatContextSpec mirrors page and stream selections", () => {
   assert.deepEqual(
