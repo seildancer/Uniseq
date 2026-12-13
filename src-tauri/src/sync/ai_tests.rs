@@ -120,6 +120,7 @@ fn new_device_restores_scoped_chat_with_sources_memory_and_workspace_files() {
         r#"["work", "journals", "diary"]"#,
     );
     crate::write_workspace_file(&a, "uniseq/ai/user-notes.md", "my notes");
+    crate::write_workspace_file(&a, "uniseq/ai/sessions/exports/index.json", "[]");
     crate::write_workspace_file(&a, "attachments/example.txt", "attachment");
     crate::write_workspace_file(&a, "uniseq/ai/.cache/vectors.sqlite", "not shared");
     crate::write_workspace_file(&a, "uniseq/ai/partial.tmp", "not shared");
@@ -172,6 +173,7 @@ fn new_device_restores_scoped_chat_with_sources_memory_and_workspace_files() {
         "uniseq/scratchpad.md",
         "uniseq/page-order.json",
         "uniseq/ai/user-notes.md",
+        "uniseq/ai/sessions/exports/index.json",
         "attachments/example.txt",
         "work/2026_05_18.md",
     ] {
@@ -216,6 +218,104 @@ fn streamed_response_never_clobbers_new_messages_or_deletion() {
     assert!(write_ai_chat_session(&root, &snapshot).is_err());
     assert!(list_ai_chat_session_summaries(&root).unwrap().is_empty());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unscoped_archives_sync_verbatim_but_never_replace_active_chats_silently() {
+    let a = unique_temp_dir("chat-archive-a");
+    let b = unique_temp_dir("chat-archive-b");
+    let remote = TestRemote::default();
+    let sync = |root: &Path| sync_once_with_progress(root, &remote, |_| {}).unwrap();
+    for root in [&a, &b] {
+        uniseq_backend::prepare_workspace_root(root).unwrap();
+        write_sync_config(
+            root,
+            &SyncConfig::new_with_auth(
+                SyncProviderKind::Uniseq,
+                "https://sync.example.com".into(),
+                "test".into(),
+                "test".into(),
+                SyncAuthConfig::default(),
+            ),
+        )
+        .unwrap();
+    }
+    let path = "uniseq/ai/sessions/chat.json";
+    let archive = r#"{
+        "session_id":"chat","title":"Earlier chat","created_at":"1","updated_at":"2",
+        "preview_summary":"","truncated":false,"status":"active","user_turn_count":1,
+        "messages":[{"role":"user","content":"Hi","references":"earlier notes"}],
+        "memories":[{"text":"preserve me"}]
+    }"#;
+    crate::write_workspace_file(&a, path, archive);
+    let private = archive.replace(
+        "\"session_id\":\"chat\"",
+        "\"session_id\":\"ai-private-session-1\"",
+    );
+    let private_path = "uniseq/ai/sessions/ai-private-session-1.json";
+    crate::write_workspace_file(&a, private_path, &private);
+    assert!(sync(&a).conflicts.is_empty());
+    assert!(!remote.files.lock().unwrap().contains_key(private_path));
+    begin_initial_pull(&b).unwrap();
+    assert!(
+        initial_pull_with_progress(&b, &remote, |_| {})
+            .unwrap()
+            .conflicts
+            .is_empty()
+    );
+    assert_eq!(fs::read_to_string(b.join(path)).unwrap(), archive);
+    assert!(list_ai_chat_session_summaries(&b).unwrap().is_empty());
+    assert!(read_ai_chat_session(&b, "chat").is_err());
+    let edited = archive.replace("Hi", "Hi again");
+    crate::write_workspace_file(&a, path, &edited);
+    sync(&a);
+    sync(&b);
+    assert_eq!(fs::read_to_string(b.join(path)).unwrap(), edited);
+
+    write_ai_chat_session(&a, &chat()).unwrap();
+    sync(&a);
+    sync(&b);
+    assert_eq!(read_ai_chat_session(&b, "chat").unwrap(), chat());
+    crate::write_workspace_file(&a, path, archive);
+    let clash = sync(&a);
+    assert_eq!(clash.conflicts.len(), 1);
+    assert_eq!(
+        remote.pull(path).unwrap().content,
+        fs::read(b.join(path)).unwrap()
+    );
+    // An explicit choice to keep both must preserve unknown fields in the copy.
+    resolve_conflict(
+        &a,
+        &remote,
+        path,
+        SyncConflictResolution::KeepBothChats,
+        clash.conflicts.first(),
+    )
+    .unwrap();
+    assert_eq!(read_ai_chat_session(&a, "chat").unwrap(), chat());
+    sync(&a);
+    let copy = remote
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|f| ai_session_id(&f.path).is_some() && f.path != path)
+        .unwrap();
+    let data: serde_json::Value =
+        serde_json::from_slice(&remote.pull(&copy.path).unwrap().content).unwrap();
+    assert_eq!(data["memories"][0]["text"], "preserve me");
+    assert_eq!(data["messages"][0]["references"], "earlier notes");
+    let version = remote.pull(path).unwrap().meta.remote_version;
+    remote
+        .push(PushFileRequest {
+            path: path.to_owned(),
+            content: archive.as_bytes().to_vec(),
+            base_remote_version: Some(version),
+        })
+        .unwrap();
+    assert_eq!(sync(&b).conflicts.len(), 1);
+    assert_eq!(read_ai_chat_session(&b, "chat").unwrap(), chat());
+    fs::remove_dir_all(a).unwrap();
+    fs::remove_dir_all(b).unwrap();
 }
 
 #[test]
@@ -358,6 +458,22 @@ fn invalid_incoming_history_cannot_overwrite_a_readable_session() {
     let remote = TestRemote::default();
     let sync = || sync_once_with_progress(&root, &remote, |_| {}).unwrap();
     let path = "uniseq/ai/sessions/chat.json";
+    // A damaged chat on a new device never becomes a local file. Once the
+    // owner removes it elsewhere, the pending conflict should disappear too.
+    remote
+        .push(PushFileRequest {
+            path: path.to_owned(),
+            content: b"{partial".to_vec(),
+            base_remote_version: None,
+        })
+        .unwrap();
+    begin_initial_pull(&root).unwrap();
+    let first = initial_pull_with_progress(&root, &remote, |_| {}).unwrap();
+    assert_eq!(first.conflicts.len(), 1);
+    assert!(!root.join(path).exists());
+    remote.files.lock().unwrap().remove(path);
+    assert!(sync().conflicts.is_empty());
+
     write_ai_chat_session(&root, &chat()).unwrap();
     sync();
     let version = remote.pull(path).unwrap().meta.remote_version;
