@@ -1,6 +1,6 @@
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { WorkspaceContext } from "./WorkspaceContext.js";
+import { NoteNavigationContext, WorkspaceContext } from "./WorkspaceContext.js";
 import Editor from "./Editor.jsx";
 import EditorBreadcrumb, { breadcrumbItemsForPageId } from "./components/EditorBreadcrumb.jsx";
 import AiChatPanel from "./components/AiChatPanel.jsx";
@@ -23,10 +23,12 @@ import {
   DEFAULT_AI_CHAT_MODEL,
   FALLBACK_AI_CHAT_MODELS,
   applyLoadedAiChatSession,
+  markChatChanged,
   applyOpenedAiChatSession,
   beginAiChatResponse,
   appendAiChatDelta,
   buildAiChatContextSpec,
+  includesDiary,
   createClosedAiChatState,
   createOpeningAiChatState,
   normalizeAiChatModel,
@@ -54,7 +56,7 @@ import { useMobileKeyboard, useMobileKeyboardForced } from "./hooks/useMobileKey
 import { useMobilePanelSwipe } from "./hooks/useMobilePanelSwipe.js";
 import { useDiaryPrivacy } from "./hooks/useDiaryPrivacy.js";
 import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
-import { coerceSyncProgress, createSyncProgressStore } from "./utils/syncProgress.js";
+import { coerceSyncProgress, createSyncProgressStore, syncPathLabel } from "./utils/syncProgress.js";
 import { resolveRemoteWorkspaceSelection, retainRemoteWorkspaceSelection } from "./utils/remoteWorkspace.js";
 import { attachTouchDragListeners, startLongPressTouchDrag } from "./utils/touchDrag.js";
 import { readWorkspaceNavigation, writeWorkspaceNavigation } from "./utils/workspaceNavigation.js";
@@ -639,7 +641,7 @@ function PageTree({
             <div
               className={rowClassName}
               style={{ "--page-tree-depth": depth }}
-              data-page-row="true"
+              data-page-row={pickerMode ? undefined : "true"}
               data-page-id={page.page_id}
             >
               {hasChildren ? (
@@ -673,6 +675,8 @@ function PageTree({
                 className="page-tree-item"
                 type="button"
                 disabled={isDisabled}
+                aria-pressed={pickerMode ? isPicked : undefined}
+                title={pickerMode ? pageLabel(page) : undefined}
                 data-no-window-drag="true"
                 onPointerDown={(event) => {
                   if (!pickerMode && !isDisabled) {
@@ -745,6 +749,25 @@ function PageTree({
         );
       })}
     </ul>
+  );
+}
+
+function ChatPageTree({ nodes, pagesById, sidebarExpanded, value, onSelect }) {
+  // Browsing chat sources should never collapse or expand the actual sidebar.
+  const [expanded, setExpanded] = useState(() => {
+    const initial = { ...sidebarExpanded };
+    for (const id of collectAncestorPageIds(value, pagesById)) initial[id] = true;
+    return initial;
+  });
+  return (
+    <PageTree
+      nodes={nodes}
+      expandedPageIds={expanded}
+      onTogglePageTree={(id) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))}
+      pickerMode
+      pickerValue={value}
+      onPickerSelect={onSelect}
+    />
   );
 }
 
@@ -883,6 +906,7 @@ export default function App() {
     createClosedAiChatState("", readStoredAiChatModel())
   ));
   const [aiChatKeyLoading, setAiChatKeyLoading] = useState(true);
+  const chatLocked = diaryPrivacy.diaryBlurEnabled && includesDiary(aiChat.contextSpec);
   const [aiChatKeyError, setAiChatKeyError] = useState("");
   const aiChatKeyLoadRef = useRef(null);
   useEffect(() => {
@@ -1060,6 +1084,14 @@ export default function App() {
   const aiChatOpenSeqRef = useRef(0);
   const aiChatRequestRef = useRef("");
   const aiChatCompletionRef = useRef(null);
+  const [sourceTarget, setSourceTarget] = useState(null);
+  const noteNavigation = useMemo(() => ({
+    target: sourceTarget,
+    revealed(target, found) {
+      setSourceTarget((pending) => pending === target ? null : pending);
+      if (!found) showNotice("The note changed. Reopen the citation to try again.", "ai_source_changed");
+    },
+  }), [sourceTarget]);
 
   const mobileViewportStyle = useMemo(() => (
     isMobile
@@ -1080,6 +1112,10 @@ export default function App() {
   const regularPagesById = useMemo(() => new Map(regularPages.map((page) => [page.page_id, page])), [regularPages]);
   const pagesById = useMemo(() => new Map(pages.map((page) => [page.page_id, page])), [pages]);
   const selection = selectionHistoryState.entries[selectionHistoryState.index] ?? defaultStreamSelection();
+  useLayoutEffect(() => {
+    setSourceTarget((target) => target && target.root === workspaceRoot &&
+      areSelectionsEqual(target.selection, selection) ? target : null);
+  }, [selection, workspaceRoot]);
   const selectedPageId = selection.kind === "page" ? selection.pageId : "";
   const selectedPageIdRef = useRef(selectedPageId);
   selectedPageIdRef.current = selectedPageId;
@@ -1364,7 +1400,30 @@ export default function App() {
     }
   }
 
+  function markSyncedChat(id) {
+    setAiChat((current) => markChatChanged(current, id));
+  }
+
+  useEffect(() => {
+    if (mode !== "workspace" || !workspaceRoot) return;
+    let active = true;
+    let timer;
+    const subscription = listen("ai-session-changed", ({ payload: [root, id] }) => {
+      if (!active || root !== workspaceRoot.replaceAll("\\", "/")) return;
+      markSyncedChat(id);
+      // A single pull can deliver many sessions.
+      clearTimeout(timer);
+      timer = setTimeout(refreshAiChatSessions, 150);
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      void subscription.then((stop) => stop(), () => {});
+    };
+  }, [mode, workspaceRoot]);
+
   function handleCloseAiChat() {
+    if (diaryPrivacy.request?.anchor === "ai-chat") diaryPrivacy.cancelUnlock(diaryPrivacy.request);
     setAiSplitRequested(false);
     setAiChat((current) => ({ ...current, isOpen: false }));
   }
@@ -1421,14 +1480,18 @@ export default function App() {
 
     const previousSessionId = aiChat.sessionId;
     const seq = ++aiChatOpenSeqRef.current;
+    // Locked scopes can use ai_chat's inline session creation on first send.
+    const deferContext = diaryPrivacy.diaryBlurEnabled && includesDiary(contextSpec);
     setAiChat((current) => ({
       ...createOpeningAiChatState(isMobile, current.apiKey, current.model),
+      loadingSession: !deferContext,
       contextSpec,
       navigationContextSpec,
       isPrivate: privateMode,
       sessions: current.sessions,
       draft: preserveDraft ? current.draft : "",
     }));
+    if (deferContext) return;
     try {
       const openedSession = await invoke("open_ai_chat_session", {
         root: workspace.root_path.replaceAll("\\", "/"),
@@ -1460,6 +1523,12 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (chatLocked && aiChat.sending && aiChat.requestReady) {
+      void handleStopAiChat();
+    }
+  }, [chatLocked, aiChat.sending, aiChat.requestReady]);
+
   async function handleOpenAiChat() {
     if (isMobile) handleSetSidebarCollapsed(true);
     if (isMobile && (aiChat.contextSpec || aiChat.sessionId)) {
@@ -1488,7 +1557,7 @@ export default function App() {
   }
 
   useLayoutEffect(() => {
-    // Follow navigation only before the first turn. An explicit dropdown choice
+    // Follow navigation only before the first turn. An explicit source choice
     // stays selected until the main panel moves to a different scope.
     if (
       aiChat.isOpen &&
@@ -1520,7 +1589,8 @@ export default function App() {
   }
 
   async function handleSelectAiChatSession(sessionId) {
-    if (!sessionId || sessionId === aiChat.sessionId || aiChat.loadingSession || aiChatRequestRef.current) {
+    const reloading = sessionId === aiChat.sessionId;
+    if (!sessionId || (reloading && !aiChat.error && !aiChat.needsReload) || aiChat.loadingSession || aiChatRequestRef.current) {
       return;
     }
     const seq = ++aiChatOpenSeqRef.current;
@@ -1536,6 +1606,7 @@ export default function App() {
       }
       setAiChat((current) => ({
         ...applyLoadedAiChatSession(session, current, isMobile, current.apiKey, current.model),
+        draft: reloading ? current.draft || current.retryMessage : "",
         navigationContextSpec: buildAiChatContextSpec(selection, dualStreamNames),
         isOpen: current.isOpen,
       }));
@@ -1579,10 +1650,39 @@ export default function App() {
     }
   }
 
+  async function handleOpenAiSource(source) {
+    const session = workspaceSessionRef.current;
+    const seq = aiChatOpenSeqRef.current;
+    const next = selectionForPageId(source.page_id);
+    if (!next) return;
+    const locked = isDiaryStream(next.streamName) && diaryPrivacy.diaryBlurEnabled;
+    if (locked) {
+      setAiChat((current) => ({ ...current, navigationContextSpec: buildAiChatContextSpec(next) }));
+      handleNavigateToPageId(source.page_id);
+      return;
+    }
+    try {
+      const passage = await invoke("resolve_ai_source", { root: workspaceRoot.replaceAll("\\", "/"), source });
+      if (session !== workspaceSessionRef.current || seq !== aiChatOpenSeqRef.current) return;
+      if (!passage) {
+        showNotice("This passage changed, was removed, or appears more than once.", "ai_source_missing");
+        return;
+      }
+      setSourceTarget({ root: workspaceRoot, pageId: source.page_id, selection: next, passage });
+      // Reopening the panel after a citation should return to this chat, even
+      // when the cited note is outside the original page's subtree.
+      setAiChat((current) => ({ ...current, navigationContextSpec: buildAiChatContextSpec(next) }));
+      handleNavigateToPageId(source.page_id);
+    } catch (error) {
+      if (session === workspaceSessionRef.current) setActionError(normalizeError(error));
+    }
+  }
+
   async function handleSubmitAiChat(event, retry = false) {
     event?.preventDefault();
+    if (chatLocked) return;
     const latestUserMessage = retry ? aiChat.retryMessage : aiChat.draft.trim();
-    if (!latestUserMessage || aiChat.loadingSession || aiChatRequestRef.current
+    if (!latestUserMessage || aiChat.needsReload || aiChat.loadingSession || aiChatRequestRef.current
       || (!aiChat.sessionId && !aiChat.contextSpec)) return;
     const apiKey = aiChat.apiKey.trim();
     if (!apiKey) {
@@ -1620,11 +1720,12 @@ export default function App() {
         // Update at most once per frame pair instead of re-rendering the workspace per token.
         if (!flushTimer) flushTimer = setTimeout(flushDeltas, 32);
       });
+      if (requestSeq !== aiChatOpenSeqRef.current) return;
       const response = await invoke("ai_chat", {
         requestId,
         sessionId: aiChat.sessionId,
         contextSpec: aiChat.contextSpec,
-        priorMessages: [],
+        root: workspaceRoot.replaceAll("\\", "/"),
         latestUserMessage,
         apiKey,
         model: aiChatModel,
@@ -1672,17 +1773,6 @@ export default function App() {
       if (aiChatRequestRef.current === requestId) aiChatRequestRef.current = "";
       if (aiChatCompletionRef.current === completion) aiChatCompletionRef.current = null;
       finishResponse();
-    }
-  }
-
-  async function handleSaveAiChatNote({ content, title, parentPageId }) {
-    const pageId = parentPageId ? `${parentPageId}/${title.trim()}` : `pages:${title.trim()}`;
-    try {
-      await invoke("save_ai_chat_note", { pageId, text: content });
-      await loadWorkspaceLists();
-      return pageId;
-    } catch (error) {
-      throw new Error(formatError(normalizeError(error)));
     }
   }
 
@@ -1795,8 +1885,12 @@ export default function App() {
       setPages(allPages);
       setStreamNames(allStreamNames);
       setPageOrderByParent(order.sibling_order_by_parent ?? {});
+      setStreamOrder((current) => {
+        const next = order.stream_order ?? [];
+        return current.length === next.length && next.every((name, i) => name === current[i]) ? current : next;
+      });
     });
-    return { allPages, allStreamNames };
+    return { allPages, allStreamNames, streamOrder: order.stream_order };
   }
 
   function openSearchResult(result) {
@@ -1804,8 +1898,21 @@ export default function App() {
     closeModal();
   }
 
-  function streamOrderStorageKey(rootPath) {
-    return `${STREAM_ORDER_STORAGE_KEY_PREFIX}${rootPath}`;
+  async function restoreLegacyStreamOrder(rootPath, lists) {
+    if (lists.streamOrder != null) return;
+    let saved;
+    try {
+      saved = JSON.parse(localStorage.getItem(`${STREAM_ORDER_STORAGE_KEY_PREFIX}${rootPath}`));
+    } catch {
+      return;
+    }
+    if (!Array.isArray(saved) || !saved.length) return;
+    const order = orderStreamNamesForDisplay(lists.allStreamNames, saved);
+    const defaults = orderStreamNamesForDisplay(lists.allStreamNames);
+    // The old app stored even the default order. Only migrate custom choices.
+    if (order.some((name, index) => name !== defaults[index])) {
+      await handleReorderStreams(order, rootPath, true);
+    }
   }
 
   const loadPageContentSeqRef = useRef(0);
@@ -1943,6 +2050,8 @@ export default function App() {
     setLoadedPageId(null);
     const lists = await loadWorkspaceLists();
     if (!lists) return false;
+    await restoreLegacyStreamOrder(openedWorkspace.root_path, lists);
+    if (workspaceSession !== workspaceSessionRef.current) return false;
     const status = await invoke("sync_status").catch(() => null);
     if (workspaceSession !== workspaceSessionRef.current) return false;
     setSyncStatus(status);
@@ -2361,6 +2470,9 @@ export default function App() {
     try {
       await invoke("delete_stream", { streamName });
       transformSelectionHistory((entry) => replaceDeletedStreamSelectionEntry(entry, streamName));
+      if (streamOrder.includes(streamName)) {
+        await handleReorderStreams(orderedStreamNames.filter((name) => name !== streamName));
+      }
       await loadWorkspaceLists();
       if (
         streamSelection?.kind === "stream_single" &&
@@ -2373,8 +2485,17 @@ export default function App() {
     }
   }
 
-  function handleReorderStreams(nextOrderedStreamNames) {
-    setStreamOrder(nextOrderedStreamNames);
+  async function handleReorderStreams(order, root = workspaceRoot, migrate = false) {
+    const session = workspaceSessionRef.current;
+    try {
+      const saved = await invoke("set_stream_order", { root: root.replaceAll("\\", "/"), order, migrate });
+      if (session === workspaceSessionRef.current) setStreamOrder(saved);
+    } catch (error) {
+      if (session === workspaceSessionRef.current) {
+        if (migrate) setStreamOrder(order);
+        setActionError(normalizeError(error));
+      }
+    }
   }
 
   function openNewPage() {
@@ -2635,13 +2756,21 @@ export default function App() {
     }
   }
 
-  async function resolveSyncConflict(path, resolution) {
+  async function resolveSyncConflict(path, resolution, expected = syncConflictDetail?.expected) {
     setBusyAction("resolve-sync");
     setActionError(null);
     try {
-      const summary = await invoke("resolve_sync_conflict", { path, resolution });
+      const summary = await invoke("resolve_sync_conflict", { path, resolution, expected });
       setSyncStatus(summary.status);
       setSyncConflictDetail(null);
+      if (path.startsWith("uniseq/ai/")) {
+        const id = path.match(/^uniseq\/ai\/sessions\/([^/]+)\.json$/)?.[1];
+        if (id && resolution !== "use_local") {
+          markSyncedChat(id);
+          void refreshAiChatSessions();
+        }
+        return;
+      }
       if (resolution === "use_remote") {
         await loadWorkspaceLists().catch(() => { });
         if (loadedPageId) {
@@ -2661,7 +2790,7 @@ export default function App() {
     for (const conflict of conflicts) {
       // Stop if the user closed the modal or if a later conflict fails.
       // eslint-disable-next-line no-await-in-loop
-      await resolveSyncConflict(conflict.path, resolution);
+      await resolveSyncConflict(conflict.path, resolution, conflict);
     }
     await loadSyncStatus().catch(() => { });
   }
@@ -3243,7 +3372,7 @@ export default function App() {
         streamName: modal.streamName,
         newStreamName: trimmedName,
       });
-      setStreamOrder((current) => current.map((name) => (
+      await handleReorderStreams(orderedStreamNames.map((name) => (
         name === modal.streamName ? trimmedName : name
       )));
       transformSelectionHistory((entry) => remapStreamSelectionEntry(entry, modal.streamName, trimmedName));
@@ -3812,39 +3941,18 @@ export default function App() {
   }, [onboardingTab]);
 
   useEffect(() => {
-    if (!workspace?.root_path) {
-      setStreamOrder([]);
-      return;
-    }
-
-    try {
-      const stored = JSON.parse(localStorage.getItem(streamOrderStorageKey(workspace.root_path)) ?? "[]");
-      setStreamOrder(Array.isArray(stored) ? stored.filter((value) => typeof value === "string") : []);
-    } catch {
-      setStreamOrder([]);
-    }
-  }, [workspace?.root_path]);
-
-  useEffect(() => {
-    if (!workspace?.root_path || streamNames.length === 0) {
-      return;
-    }
-
-    const normalizedOrder = orderStreamNamesForDisplay(streamNames, streamOrder);
-    const hasChanged =
-      normalizedOrder.length !== streamOrder.length
-      || normalizedOrder.some((streamName, index) => streamName !== streamOrder[index]);
-
-    if (hasChanged) {
-      setStreamOrder(normalizedOrder);
-      return;
-    }
-
-    localStorage.setItem(
-      streamOrderStorageKey(workspace.root_path),
-      JSON.stringify(normalizedOrder),
-    );
-  }, [streamNames, streamOrder, workspace?.root_path]);
+    if (mode !== "workspace" || !workspaceRoot) return;
+    let active = true;
+    const subscription = listen("workspace-order-changed", ({ payload }) => {
+      if (active && payload === workspaceRoot.replaceAll("\\", "/")) {
+        void loadWorkspaceLists().catch((error) => setActionError(normalizeError(error)));
+      }
+    });
+    return () => {
+      active = false;
+      void subscription.then((stop) => stop(), () => {});
+    };
+  }, [mode, workspaceRoot]);
 
   useEffect(() => {
     if (!Number.isFinite(sidebarWidth)) {
@@ -4430,6 +4538,7 @@ export default function App() {
 
     return (
       <WorkspaceContext.Provider value={workspace.root_path}>
+        <NoteNavigationContext.Provider value={noteNavigation}>
         <main className="app-shell app-shell--workspace" style={mobileViewportStyle}>
           <div className="workspace-layout" inert={modal?.type === "reset_diary_pin" ? "" : undefined}>
           <div className={`workspace-corner-controls${showDesktopWindowControls ? " workspace-corner-controls--native" : ""}${aiChat.isOpen ? " workspace-corner-controls--chat-open" : ""}`}>
@@ -4731,21 +4840,28 @@ export default function App() {
               )}
               {isMobile || aiChat.isOpen ? (
                 <AiChatPanel
+                  diaryPrivacy={diaryPrivacy}
+                  locked={chatLocked}
                   key={workspace.root_path}
                   isOpen={aiChat.isOpen}
                   isMobile={isMobile}
                   contextSpec={aiChat.contextSpec}
                   openingContextSpec={buildAiChatContextSpec(selection, dualStreamNames)}
-                  scopeOptions={[
-                    ...orderedStreamNames.map((name) => ({ label: name, spec: { kind: "stream_single", stream_name: name } })),
-                    ...(dualStreamNames.length >= 2 ? [{ label: dualStreamNames.slice(0, 2).join(" + "), spec: { kind: "stream_dual", stream_names: dualStreamNames.slice(0, 2) } }] : []),
-                    ...regularPages.map((page) => ({ label: page.page_id.replace(/^pages:/, "").replaceAll("/", " / "), spec: { kind: "page", page_id: page.page_id } })),
-                  ]}
+                  streamNames={orderedStreamNames}
+                  dualStreamNames={dualStreamNames}
+                  renderPagePicker={pageTree.length ? (onSelect) => (
+                    <ChatPageTree
+                      nodes={pageTree}
+                      pagesById={regularPagesById}
+                      sidebarExpanded={expandedPageIds}
+                      value={aiChat.contextSpec?.page_id}
+                      onSelect={onSelect}
+                    />
+                  ) : null}
                   stopping={aiChat.stopping}
                   requestReady={aiChat.requestReady}
-                  onSaveToNote={handleSaveAiChatNote}
                   responseStatus={aiChat.responseStatus}
-                  canRetry={Boolean(aiChat.error && aiChat.retryMessage)}
+                  canRetry={Boolean(!aiChat.needsReload && aiChat.error && aiChat.retryMessage)}
                   onStop={() => void handleStopAiChat()}
                   onRetry={() => void handleSubmitAiChat(null, true)}
                   isPrivate={aiChat.isPrivate}
@@ -4754,6 +4870,7 @@ export default function App() {
                   previewSummary={aiChat.previewSummary}
                   truncated={aiChat.truncated}
                   messages={aiChat.messages}
+                  onOpenSource={handleOpenAiSource}
                   draft={aiChat.draft}
                   apiKey={aiChat.apiKey}
                   keyLoading={aiChatKeyLoading}
@@ -4762,8 +4879,9 @@ export default function App() {
                   models={aiChatModels}
                   modelError={aiChatModelError}
                   loadingSession={aiChat.loadingSession}
+                  needsReload={aiChat.needsReload}
                   sending={aiChat.sending}
-                  error={aiChat.error}
+                  error={aiChat.needsReload ? "Conversation changed or was deleted during sync. Reopen it from History or start a new chat." : aiChat.error}
                   onWindowDrag={showDesktopWindowControls ? handleWindowDragMouseDown : undefined}
                   canSplit={canSplitAi}
                   split={aiSplit}
@@ -4771,10 +4889,6 @@ export default function App() {
                   historyState={aiHistoryState}
                   onRefreshHistory={() => void refreshAiChatSessions()}
                   onRefreshModels={() => setAiModelRefresh((count) => count + 1)}
-                  onOpenNote={(pageId) => {
-                    handleCloseAiChat();
-                    handleNavigateToPageId(pageId);
-                  }}
                   onClose={handleCloseAiChat}
                   onNewChat={(scope, preserveDraft) => void handleNewAiChat(scope, preserveDraft)}
                   onNewPrivateChat={(scope, preserveDraft) => void handleNewPrivateAiChat(scope, preserveDraft)}
@@ -5077,7 +5191,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => void loadSyncConflictDetail(conflict.path)}
                               >
-                                <span>{conflict.path}</span>
+                                <span>{syncPathLabel(conflict.path)}</span>
                                 <small>{conflict.message}</small>
                               </button>
                             ))}
@@ -5085,20 +5199,28 @@ export default function App() {
                           {syncConflictDetail ? (
                             <div className="sync-diff">
                               <div className="sync-diff-head">
-                                <strong>{syncConflictDetail.path}</strong>
+                                <strong>{syncPathLabel(syncConflictDetail.path)}</strong>
                                 <div>
                                   <button
                                     className="secondary-button"
                                     type="button"
-                                    disabled={busyAction === "resolve-sync"}
+                                    disabled={busyAction === "resolve-sync" || syncConflictDetail.local_invalid || (syncConflictDetail.local_deleted && syncConflictDetail.remote_invalid)}
                                     onClick={() => void resolveSyncConflict(syncConflictDetail.path, "use_local")}
                                   >
-                                    Use local
+                                    {syncConflictDetail.local_deleted && syncConflictDetail.path.startsWith("uniseq/ai/") ? "Delete remote file" : "Use local"}
                                   </button>
+                                  {/^uniseq\/ai\/sessions\/[^/]+\.json$/.test(syncConflictDetail.path) &&
+                                    !syncConflictDetail.local_deleted && !syncConflictDetail.local_invalid &&
+                                    syncConflictDetail.remote_version != null && !syncConflictDetail.remote_invalid && (
+                                    <button className="secondary-button" type="button" disabled={busyAction === "resolve-sync"}
+                                      onClick={() => void resolveSyncConflict(syncConflictDetail.path, "keep_both_chats")}>
+                                      Keep both chats
+                                    </button>
+                                  )}
                                   <button
                                     className="primary-button"
                                     type="button"
-                                    disabled={busyAction === "resolve-sync"}
+                                    disabled={busyAction === "resolve-sync" || syncConflictDetail.remote_invalid}
                                     onClick={() => void resolveSyncConflict(syncConflictDetail.path, "use_remote")}
                                   >
                                     {syncConflictDetail.remote_version == null ? "Delete local file" : "Use remote"}
@@ -5380,6 +5502,7 @@ export default function App() {
           )}
           {renderSyncProgressOverlay()}
         </main>
+        </NoteNavigationContext.Provider>
       </WorkspaceContext.Provider>
     );
   }

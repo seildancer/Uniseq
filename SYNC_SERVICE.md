@@ -227,6 +227,10 @@ pages/A.md
 journals/2026_05_16.md
 assets/photo.jpg
 uniseq/page-order.json
+uniseq/stream-order.json
+uniseq/scratchpad.md
+uniseq/ai/sessions/ai-session-123.json
+uniseq/ai/memory.md
 ```
 
 The client percent-encodes path segments in URLs. A file path like:
@@ -244,6 +248,12 @@ is requested as:
 Reject paths containing empty segments, `.`, `..`, or backslashes.
 
 The service should store and sync all normal workspace files. The client intentionally does not sync local runtime state such as `uniseq/sync-state.json`, page transaction folders, or temporary transaction files.
+
+The client also skips `uniseq/ai/.cache/` on upload and download. Regular chat JSON stores the selected scope and messages. Each reply may contain a sparse `citations` map from citation number to page ID and passage fingerprint. The client rebuilds the prompt from current notes on each request. Older scoped files with `system_prompt` and optional session-wide `sources` are read for compatibility and converted when the chat is next saved. The service treats these files as opaque bytes. Private chats have no workspace file.
+
+Earlier experimental conversations without a saved scope sync as archives. The scoped chat UI cannot resume those conversations. An archive cannot automatically overwrite a scoped chat with the same ID.
+
+When two copies of a saved chat diverge, the client can keep both. It saves a copy of the local conversation with a new ID before restoring the remote version at the original path. The next sync uploads that copy. Invalid or mismatched chat records cannot overwrite a readable chat.
 
 ## File Metadata
 

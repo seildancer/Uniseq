@@ -7,9 +7,14 @@ import {
   appendAiChatDelta,
   beginAiChatResponse,
   aiChatScopeLabel,
+  chatSourceHeading,
+  includesDiary,
   createClosedAiChatState,
   applyOpenedAiChatSession,
   applyLoadedAiChatSession,
+  markChatChanged,
+  linkNoteCitations,
+  sourceSelection,
   buildAiChatContextSpec,
   createOpeningAiChatState,
   normalizeAiChatModel,
@@ -20,6 +25,64 @@ import {
   sameAiChatContext,
   shouldStartAiChatForSelection,
 } from "./aiChat.js";
+
+test("diary lock follows the selected streams and loaded conversation scope", () => {
+  assert.equal(includesDiary(null), false);
+  assert.equal(includesDiary({ kind: "page", page_id: "diary" }), false);
+  assert.equal(includesDiary({ kind: "stream_single", stream_name: "diary" }), true);
+  for (const names of [["diary", "work"], ["work", "diary"], ["work", "ideas"]]) {
+    const spec = buildAiChatContextSpec({ kind: "stream_dual" }, names);
+    assert.equal(includesDiary(spec), names.includes("diary"));
+  }
+  const session = { context_spec: { kind: "stream_single", stream_name: "work" } };
+  const loaded = applyLoadedAiChatSession(session, { contextSpec: { kind: "stream_single", stream_name: "diary" } }, false);
+  assert.equal(includesDiary(loaded.contextSpec), false);
+});
+
+test("sync leaves the current transcript and draft alone until explicit reload", () => {
+  const current = { sessionId: "chat", draft: "unfinished", messages: [], sending: true };
+  assert.equal(markChatChanged(current, "other"), current);
+  const privateChat = { ...current, isPrivate: true };
+  assert.equal(markChatChanged(privateChat, "chat"), privateChat);
+  const changed = markChatChanged(current, "chat");
+  assert.deepEqual(changed, { ...current, needsReload: true });
+  const session = { session_id: "chat", messages: [{ role: "assistant", content: "Hi" }] };
+  const loaded = applyLoadedAiChatSession(session, changed, false);
+  assert.equal(loaded.needsReload, false);
+  assert.deepEqual(loaded.messages, session.messages);
+});
+
+test("citations require a known source, leave links, wiki syntax and code alone", () => {
+  const text = (value) => ({ type: "text", value });
+  const tree = {
+    children: [text("Result [1] [2] [400] [[2]] [0]"),
+      ...["a", "code", "pre", "button"].map((tagName) => ({ tagName, children: [text("[1]")] }))],
+  };
+  linkNoteCitations(tree, { 1: { page_id: "pages:A" }, 2: { page_id: "pages:B" } });
+  assert.deepEqual(tree.children.filter((n) => n.properties).map((n) => n.properties.sourceNumber), [1, 2]);
+  for (const node of tree.children.slice(-4)) assert.deepEqual(node.children, [text("[1]")]);
+  const legacy = { children: [text("[1]")] };
+  linkNoteCitations(legacy, {});
+  assert.deepEqual(legacy.children, [text("[1]")]);
+});
+
+test("each reply links only its own sparse citation numbers", () => {
+  for (const number of [1, 400]) {
+    const tree = { children: [{ type: "text", value: "[1] [400]" }] };
+    linkNoteCitations(tree, { [number]: { page_id: "pages:A" } });
+    assert.deepEqual(tree.children.filter((n) => n.properties).map((n) => n.properties.sourceNumber), [number]);
+  }
+});
+
+test("citation selection checks the live note and accounts for Unicode and CRLF", () => {
+  assert.deepEqual(sourceSelection("🌿\r\n소스\r\n원문", "소스\n원문"), { anchor: 3, head: 8 });
+  assert.equal(sourceSelection("changed", "before"), null);
+  assert.equal(sourceSelection("- changed today", "- changed"), null);
+  assert.equal(sourceSelection("before original", "original"), null);
+  assert.deepEqual(sourceSelection("  - nested  \n", "- nested"), { anchor: 2, head: 10 });
+  assert.equal(sourceSelection("abc\nabc", "abc"), null);
+  assert.equal(sourceSelection("abc", ""), null);
+});
 
 test("buildAiChatContextSpec mirrors page and stream selections", () => {
   assert.deepEqual(
@@ -222,6 +285,29 @@ test("scope labels preserve individual streams, both streams, and topic hierarch
     aiChatScopeLabel({ kind: "page", page_id: "pages:Research/Questions" }),
     "Research / Questions",
   );
+});
+
+test("new chat shows only the page name in the heading and keeps the full path for the tooltip", () => {
+  const page = { kind: "page", page_id: "pages:hobby/travel/What next?" };
+  assert.deepEqual(chatSourceHeading(page), {
+    title: "What next?", hint: "Ask about this page…",
+  });
+  assert.equal(aiChatScopeLabel(page), "hobby / travel / What next?");
+  assert.equal(chatSourceHeading({ kind: "page", page_id: "pages:idea" }).title, "idea");
+});
+
+test("new chat uses stream names as the heading and matches the question hint to the selection", () => {
+  const diary = { kind: "stream_single", stream_name: "diary" };
+  const streams = { kind: "stream_dual", stream_names: ["journals", "diary"] };
+  assert.deepEqual(chatSourceHeading(diary), {
+    title: "diary", hint: "Ask about this stream…",
+  });
+  assert.deepEqual(chatSourceHeading(streams), {
+    title: "journals + diary", hint: "Ask about these streams…",
+  });
+  assert.deepEqual(chatSourceHeading(null), {
+    title: "Choose a page or stream", hint: "Ask a question…",
+  });
 });
 
 test("loading another saved chat clears failed-request state and restores that chat's scope", () => {

@@ -1,3 +1,8 @@
+mod ai;
+use ai::{
+    ai_session_id, invalid_chat, local_ai_cache, parse_ai_session, record_invalid_chat,
+    reject_incoming_chat,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::hash::Hasher;
@@ -249,6 +254,10 @@ pub(crate) fn emit_sync_progress(app: &AppHandle) -> impl FnMut(SyncProgress) + 
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SyncConflictDetail {
+    pub expected: SyncConflictState,
+    pub local_invalid: bool,
+    pub remote_invalid: bool,
+    pub local_deleted: bool,
     pub path: String,
     pub local_content: String,
     pub remote_content: String,
@@ -258,6 +267,7 @@ pub struct SyncConflictDetail {
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SyncConflictResolution {
+    KeepBothChats,
     UseLocal,
     UseRemote,
 }
@@ -985,11 +995,13 @@ where
     });
     let remote_files = provider.list()?;
     let mut paths = Vec::new();
-    let total = remote_files.len();
     let mut state = SyncState::default();
     let now = now_unix_secs();
     for meta in remote_files {
         let relative = path_from_remote(&meta.path)?;
+        if local_ai_cache(&relative) {
+            continue;
+        }
         if should_skip_path(&relative) {
             return Err(SyncError::new(format!(
                 "cannot download reserved path '{}'",
@@ -1007,6 +1019,7 @@ where
         }
     }
     let resumed = state.files.len();
+    let total = resumed + paths.len();
     progress(SyncProgress {
         show_count: true,
         operation: SyncProgressOperation::InitialPull,
@@ -1120,6 +1133,17 @@ where
                     continue;
                 }
             };
+            if reject_incoming_chat(root, &path, &blob.content) {
+                let local = read_local_file(root, &path_from_remote(&path)?)?;
+                record_invalid_chat(
+                    &mut state,
+                    &path,
+                    local.as_deref().map(hash_bytes),
+                    blob.meta.remote_version,
+                );
+                current += 1;
+                continue;
+            }
             let local = LocalFileMeta::from_bytes(&blob.content);
             let file = synced_state(Some(blob.meta.remote_version), &local, now);
             write_file_atomically(&root.join(path_from_remote(&path)?), &blob.content)?;
@@ -1153,7 +1177,9 @@ where
     );
     download_result?;
     for entry in collect_local_file_entries(root)? {
-        if !state.files.contains_key(&entry.remote_path) {
+        if !state.files.contains_key(&entry.remote_path)
+            && !state.conflicts.contains_key(&entry.remote_path)
+        {
             remove_workspace_file(root, &entry.remote_path)?;
         }
     }
@@ -1176,7 +1202,7 @@ where
         pulled: state.files.len(),
         deleted_local: 0,
         deleted_remote: 0,
-        conflicts: Vec::new(),
+        conflicts: state.conflicts.values().cloned().collect(),
         status: status_from_config_and_state(
             read_sync_config(root)?.as_ref(),
             &state,
@@ -1367,6 +1393,18 @@ impl FileSyncRun<'_> {
                 );
             }
             FileSyncOutcome::ApplyRemote(blob, local) => {
+                if let Some(incoming) = &blob
+                    && reject_incoming_chat(self.root, path, &incoming.content)
+                {
+                    // Never replace a readable chat with a broken download.
+                    record_invalid_chat(
+                        self.state,
+                        path,
+                        local.map(|m| m.hash),
+                        incoming.meta.remote_version.clone(),
+                    );
+                    return Ok(true);
+                }
                 if !apply_remote_file(
                     self.root,
                     path,
@@ -1515,6 +1553,9 @@ where
             .map(|entry| entry.remote_path)
             .chain(remote_by_path.keys().cloned())
             .chain(state.files.keys().cloned())
+            // A rejected first download can have a conflict but no saved file.
+            .chain(state.conflicts.keys().cloned())
+            .filter(|path| !local_ai_cache(Path::new(path)))
             .collect();
         (Some(remote_by_path), all_paths)
     };
@@ -1616,6 +1657,35 @@ where
 
                 let unchanged = !local_changed && !remote_changed;
                 let already_deleted = local.is_none() && remote.is_none();
+                // A damaged or incompatible local session must not be uploaded
+                // over a usable remote copy, even if only this device changed.
+                if local_changed
+                    && let Some(bytes) = &local_bytes
+                    && let Some(id) = ai_session_id(&path)
+                {
+                    let chat = parse_ai_session(id, bytes);
+                    // An external app can edit an archive. Check the existing
+                    // format before allowing it to replace a scoped session.
+                    let archive_over_scope = chat.as_ref().is_some_and(|c| c.archived)
+                        && remote.is_some()
+                        && !remote_changed
+                        && !parse_ai_session(id, &provider.pull(&path)?.content)
+                            .is_some_and(|c| c.archived);
+                    if chat.is_none() || archive_over_scope {
+                        if let Some(version) = remote {
+                            insert_conflict(
+                                run.state,
+                                &path,
+                                Some(hash_bytes(bytes)),
+                                Some(version.to_owned()),
+                            );
+                            run.state.conflicts.get_mut(&path).unwrap().message =
+                                "Local conversation is damaged or incompatible".into();
+                        }
+                        run.report_processed(path, true, &mut progress);
+                        continue;
+                    }
+                }
 
                 let work = match (
                     local,
@@ -1652,6 +1722,10 @@ where
                             base_remote_version: Some(remote.to_owned()),
                         }))
                     }
+                    (None, Some(remote), Some(_), true, true) if path.starts_with("uniseq/ai/") => {
+                        insert_conflict(run.state, &path, None, Some(remote.to_owned()));
+                        None
+                    }
                     (Some(local), None, Some(_), true, true) => {
                         insert_conflict(run.state, &path, Some(local.hash), None);
                         None
@@ -1664,7 +1738,7 @@ where
                         );
                         None
                     }
-                    (None, None, Some(_), true, _) => {
+                    (None, None, _, _, _) if !scoped => {
                         run.state.conflicts.remove(&path);
                         run.state.files.remove(&path);
                         None
@@ -1774,17 +1848,36 @@ pub fn conflict_detail(
         .conflicts
         .get(path)
         .ok_or_else(|| SyncError::new("sync conflict not found"))?;
-    let local_content = match fs::read(root.join(path_from_remote(path)?)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.into()),
-    };
-    let remote_content = if conflict.remote_version.is_some() {
-        String::from_utf8_lossy(&provider.pull(path)?.content).to_string()
+    let local = read_local_file(root, &path_from_remote(path)?)?;
+    let remote = if conflict.remote_version.is_some() {
+        let blob = provider.pull(path)?;
+        if path.starts_with("uniseq/ai/")
+            && Some(&blob.meta.remote_version) != conflict.remote_version.as_ref()
+        {
+            return Err(SyncError::new(
+                "Remote chat changed. Sync again before resolving.",
+            ));
+        }
+        Some(blob.content)
     } else {
-        String::new()
+        None
     };
+    let display = |bytes: Option<&[u8]>| {
+        let Some(bytes) = bytes else {
+            return (String::new(), false);
+        };
+        if let Some(id) = ai_session_id(path) {
+            return ai::preview(id, bytes);
+        }
+        (String::from_utf8_lossy(bytes).into_owned(), false)
+    };
+    let (local_content, local_invalid) = display(local.as_deref());
+    let (remote_content, remote_invalid) = display(remote.as_deref());
     Ok(SyncConflictDetail {
+        expected: conflict.clone(),
+        local_invalid,
+        remote_invalid,
+        local_deleted: conflict.local_hash.is_none(),
         path: path.to_owned(),
         local_content,
         remote_content,
@@ -1793,10 +1886,12 @@ pub fn conflict_detail(
 }
 
 pub fn resolve_conflict(
+    history: &Mutex<()>,
     root: &Path,
     provider: &dyn SyncProvider,
     path: &str,
     resolution: SyncConflictResolution,
+    expected: Option<&SyncConflictState>,
 ) -> SyncResult<SyncRunSummary> {
     let mut state = read_sync_state(root)?;
     let conflict = state
@@ -1805,13 +1900,71 @@ pub fn resolve_conflict(
         .cloned()
         .ok_or_else(|| SyncError::new("sync conflict not found"))?;
     let now = now_unix_secs();
-    let using_remote = matches!(resolution, SyncConflictResolution::UseRemote);
+    let using_remote = !matches!(resolution, SyncConflictResolution::UseLocal);
+    let keeping_both = matches!(resolution, SyncConflictResolution::KeepBothChats);
+    let ai_file = path.starts_with("uniseq/ai/");
+    if ai_file && expected != Some(&conflict) {
+        return Err(SyncError::new(
+            "Chat conflict changed. Sync again before resolving.",
+        ));
+    }
+    // Never hold the history lock over network I/O. Check the current local
+    // file under the lock immediately before replacing it or taking a snapshot.
+    let check_local = || -> SyncResult<_> {
+        if !ai_file {
+            return Ok(None);
+        }
+        let guard = history.lock().unwrap();
+        let local = read_local_file(root, &path_from_remote(path)?)?;
+        if local.as_deref().map(hash_bytes) != conflict.local_hash {
+            return Err(SyncError::new(
+                "Chat changed since the conflict. Sync again before resolving.",
+            ));
+        }
+        Ok(Some((guard, local)))
+    };
+    if keeping_both
+        && (ai_session_id(path).is_none()
+            || conflict.remote_version.is_none()
+            || conflict.local_hash.is_none())
+    {
+        return Err(SyncError::new(
+            "Keeping both requires two saved conversations",
+        ));
+    }
+    let deleting_remote = ai_file && !using_remote && conflict.local_hash.is_none();
     let deleting_local = using_remote && conflict.remote_version.is_none();
 
     match resolution {
+        SyncConflictResolution::UseLocal if deleting_remote => {
+            if !state.files.contains_key(path) {
+                return Err(SyncError::new(
+                    "No local deletion to sync for this conversation.",
+                ));
+            }
+            drop(check_local()?);
+            match provider.delete(DeleteFileRequest {
+                path: path.to_owned(),
+                base_remote_version: conflict.remote_version,
+            })? {
+                PushResult::Accepted { .. } => {
+                    state.conflicts.remove(path);
+                    state.files.remove(path);
+                }
+                PushResult::Conflict { current } => {
+                    insert_conflict(&mut state, path, None, Some(current.remote_version));
+                }
+            }
+        }
         SyncConflictResolution::UseLocal => {
-            let relative_path = path_from_remote(path)?;
-            let content = fs::read(root.join(&relative_path))?;
+            let content = match check_local()? {
+                Some((_, Some(bytes))) => bytes,
+                Some((_, None)) => return Err(SyncError::new("Missing local conversation")),
+                None => fs::read(root.join(path_from_remote(path)?))?,
+            };
+            if invalid_chat(path, &content) {
+                return Err(SyncError::new("The local conversation is invalid"));
+            }
             let local = LocalFileMeta {
                 hash: hash_bytes(&content),
                 size: content.len() as u64,
@@ -1840,12 +1993,32 @@ pub fn resolve_conflict(
             }
         }
         SyncConflictResolution::UseRemote if conflict.remote_version.is_none() => {
+            let _local = check_local()?;
             remove_workspace_file(root, path)?;
             state.conflicts.remove(path);
             state.files.remove(path);
         }
-        SyncConflictResolution::UseRemote => {
+        SyncConflictResolution::UseRemote | SyncConflictResolution::KeepBothChats => {
             let blob = provider.pull(path)?;
+            if ai_file && Some(&blob.meta.remote_version) != conflict.remote_version.as_ref() {
+                return Err(SyncError::new(
+                    "Remote chat changed. Sync again before resolving.",
+                ));
+            }
+            let local = check_local()?;
+            if let Some(id) = ai_session_id(path) {
+                if parse_ai_session(id, &blob.content).is_none() {
+                    return Err(SyncError::new("The remote conversation is invalid"));
+                }
+                if keeping_both {
+                    let Some((_guard, Some(bytes))) = &local else {
+                        return Err(SyncError::new("Missing local conversation"));
+                    };
+                    ai::save_copy(root, bytes, id)?;
+                }
+            } else if keeping_both {
+                return Err(SyncError::new("This file is not a saved conversation"));
+            }
             write_workspace_file(root, path, &blob.content)?;
             let local = local_file_for_path(root, path)?;
             state.conflicts.remove(path);
@@ -1861,10 +2034,12 @@ pub fn resolve_conflict(
     write_sync_state(root, &state)?;
     Ok(SyncRunSummary {
         deferred: false,
-        pushed: usize::from(matches!(resolution, SyncConflictResolution::UseLocal)),
+        pushed: usize::from(
+            !using_remote && !deleting_remote && !state.conflicts.contains_key(path),
+        ),
         pulled: usize::from(using_remote && !deleting_local),
         deleted_local: usize::from(deleting_local),
-        deleted_remote: 0,
+        deleted_remote: usize::from(deleting_remote && !state.conflicts.contains_key(path)),
         conflicts: state.conflicts.values().cloned().collect(),
         status: status_from_config_and_state(
             read_sync_config(root)?.as_ref(),
@@ -2159,6 +2334,11 @@ fn apply_remote_file(
     cancelled: Option<&AtomicBool>,
 ) -> SyncResult<bool> {
     let state = app.map(|app| app.state::<super::AppState>());
+    // Match the history -> controller order used by the chat commands.
+    let _history = state
+        .as_ref()
+        .filter(|_| path.starts_with("uniseq/ai/"))
+        .map(|state| state.ai_history_lock.lock().unwrap());
     let controller = state.as_ref().map(|state| state.controller.lock().unwrap());
     if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Ok(false);
@@ -2197,13 +2377,32 @@ fn apply_remote_file(
             .reconcile_workspace_file(relative)
             .map_err(|error| SyncError::new(error.to_string()))?;
     }
+    if let Some(app) = app
+        && let Some(id) = ai_session_id(path)
+    {
+        let _ = app.emit(
+            "ai-session-changed",
+            (super::workspace_path_to_string(root), id),
+        );
+    }
     if scratchpad && let Some(app) = app {
         let _ = app.emit("scratchpad-changed", super::workspace_path_to_string(root));
+    }
+    if matches!(path, super::STREAM_ORDER_PATH | "uniseq/page-order.json")
+        && let Some(app) = app
+    {
+        let _ = app.emit(
+            "workspace-order-changed",
+            super::workspace_path_to_string(root),
+        );
     }
     Ok(true)
 }
 
 fn should_skip_path(relative: &Path) -> bool {
+    if local_ai_cache(relative) {
+        return true;
+    }
     let mut components = relative.components();
     let first = components.next().and_then(component_name);
     if first == Some(PAGE_TRANSACTION_DIR_NAME) {
@@ -2268,12 +2467,7 @@ fn path_from_remote(path: &str) -> SyncResult<PathBuf> {
 
 fn write_workspace_file(root: &Path, path: &str, content: &[u8]) -> SyncResult<()> {
     let relative = path_from_remote(path)?;
-    let absolute = root.join(relative);
-    if let Some(parent) = absolute.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(absolute, content)?;
-    Ok(())
+    write_file_atomically(&root.join(relative), content)
 }
 
 fn remove_workspace_file(root: &Path, path: &str) -> SyncResult<()> {
@@ -3560,8 +3754,15 @@ mod tests {
         );
         assert_eq!(fs::read(root.join(path)).unwrap(), b"local edit");
 
-        let summary =
-            resolve_conflict(&root, &provider, path, SyncConflictResolution::UseRemote).unwrap();
+        let summary = resolve_conflict(
+            &Mutex::new(()),
+            &root,
+            &provider,
+            path,
+            SyncConflictResolution::UseRemote,
+            None,
+        )
+        .unwrap();
         assert_eq!(summary.deleted_local, 1);
         assert!(summary.conflicts.is_empty());
         assert!(!root.join(path).exists());
@@ -3731,3 +3932,6 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod ai_tests;

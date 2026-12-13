@@ -1,3 +1,12 @@
+import pageLeafName from "./pageLeafName.js";
+import { isDiaryStream } from "./streamWorkspace.js";
+
+export function includesDiary(spec) {
+  return spec?.kind === "stream_single"
+    ? isDiaryStream(spec.stream_name)
+    : spec?.kind === "stream_dual" && spec.stream_names.some(isDiaryStream);
+}
+
 export function buildAiChatContextSpec(selection, dualStreamNames = []) {
   if (!selection || typeof selection !== "object") {
     return null;
@@ -125,6 +134,7 @@ export function applyLoadedAiChatSession(
     retryFromIndex: null,
     responseStatus: "",
     presentation: resolveAiChatPresentation(isMobile),
+    needsReload: false,
     sessionId: session?.session_id ?? "",
     sessionTitle: session?.title ?? "New chat",
     isPrivate: Boolean(session?.is_private),
@@ -137,6 +147,11 @@ export function applyLoadedAiChatSession(
     model: normalizeAiChatModel(model),
     error: "",
   };
+}
+
+export function markChatChanged(current, id) {
+  if (current.isPrivate || current.sessionId !== id) return current;
+  return { ...current, needsReload: true };
 }
 
 export function appendAiChatMessage(state, role, content) {
@@ -176,6 +191,17 @@ export function sameAiChatContext(left, right) {
     );
   }
   return false;
+}
+
+export function chatSourceHeading(source) {
+  if (!source) return { title: "Choose a page or stream", hint: "Ask a question…" };
+  if (source.kind === "page") {
+    return { title: pageLeafName(source.page_id), hint: "Ask about this page…" };
+  }
+  return {
+    title: aiChatScopeLabel(source),
+    hint: source.kind === "stream_dual" ? "Ask about these streams…" : "Ask about this stream…",
+  };
 }
 
 export function shouldStartAiChatForSelection(
@@ -233,4 +259,40 @@ export function appendAiChatDelta(state, requestId, delta) {
 
 export function shouldShowAiChatPreview(state) {
   return Boolean(state?.previewSummary);
+}
+
+// Only transform Markdown text, never links, code, or user-provided HTML.
+export function linkNoteCitations(node, sources) {
+  if (!node.children || ["a", "pre", "code", "button"].includes(node.tagName)) return;
+  node.children = node.children.flatMap((child) => {
+    if (child.type !== "text") {
+      linkNoteCitations(child, sources);
+      return [child];
+    }
+    return child.value.split(/(?<!\[)(\[[1-9]\d*\])(?!\])/).filter(Boolean).map((value) => {
+      const number = /^\[([1-9]\d*)\]$/.exec(value)?.[1];
+      const text = { type: "text", value };
+      if (!number || !sources[number]) return text;
+      return {
+        type: "element", tagName: "button",
+        properties: { sourceNumber: Number(number) }, children: [text],
+      };
+    });
+  });
+}
+
+// CodeMirror uses UTF-16 offsets and a single unit per line ending. Recheck
+// the actual editor text because it can contain changes still waiting to save.
+export function sourceSelection(text, passage) {
+  if (!passage) return null;
+  const body = text.replaceAll("\r\n", "\n");
+  const excerpt = passage.replaceAll("\r\n", "\n");
+  const anchor = body.indexOf(excerpt);
+  if (anchor < 0 || body.indexOf(excerpt, anchor + 1) !== -1) return null;
+  const head = anchor + excerpt.length;
+  // A newer unsaved edit can still contain the old text as a substring.
+  const start = body.lastIndexOf("\n", anchor - 1) + 1;
+  const end = body.indexOf("\n", head);
+  if (body.slice(start, anchor).trim() || body.slice(head, end < 0 ? body.length : end).trim()) return null;
+  return { anchor, head };
 }

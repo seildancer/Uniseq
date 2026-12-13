@@ -9,7 +9,8 @@ import {
   mouseSelectingField, setMouseSelecting, tableField,
 } from "codemirror-live-markdown";
 import AutocompleteEditor from "./Autocomplete";
-import { WorkspaceContext } from "../WorkspaceContext.js";
+import { NoteNavigationContext, WorkspaceContext } from "../WorkspaceContext.js";
+import { sourceSelection } from "../utils/aiChat.js";
 import { trackEditorActivity } from "../utils/editorActivity.js";
 import { externalMarkdownChange, preserveMarkdownLineEndings, readMarkdown, replaceExternalMarkdown } from "../utils/codeMirrorMarkdown";
 import { pageMatchesRefText } from "../utils/pageRefs";
@@ -35,6 +36,7 @@ export default function CodeMirrorMarkdownEditor({
   onFocusChange = null,
 }) {
   const workspaceRoot = useContext(WorkspaceContext);
+  const navigation = useContext(NoteNavigationContext);
   const activityRef = useRef(null);
   const parentRef = useRef(null);
   const viewRef = useRef(null);
@@ -226,6 +228,23 @@ export default function CodeMirrorMarkdownEditor({
       if (focusEditorRef) focusEditorRef.current = null;
     };
   }, [documentKey, syncPageId, workspaceRoot, editorGetRef, focusEditorRef, flushRef, showCards]);
+
+  useLayoutEffect(() => {
+    const target = navigation?.target;
+    if (!target || target.pageId !== documentKey || target.root !== workspaceRoot) return;
+    const frame = requestAnimationFrame(() => {
+      const view = viewRef.current;
+      const range = !view.dom.closest("[inert]") && sourceSelection(readMarkdown(view.state), target.passage);
+      if (range) {
+        view.dispatch({
+          selection: range,
+          effects: EditorView.scrollIntoView(range.anchor, { y: "center" }),
+        });
+      }
+      navigation.revealed(target, Boolean(range));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [navigation, documentKey, workspaceRoot]);
 
   return (
     <AutocompleteEditor
