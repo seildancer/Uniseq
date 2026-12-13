@@ -1,5 +1,22 @@
 const OPENAI_KEY_STORAGE_KEY = "aiChatOpenAiApiKey";
 const MODEL_CACHE_STORAGE_KEY = "aiChatModelCatalog";
+const SPLIT_ENABLED_STORAGE_KEY = "aiChatSplitEnabled";
+
+export function readAiChatSplitEnabled(storage) {
+  try {
+    return storage.getItem(SPLIT_ENABLED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function saveAiChatSplitEnabled(storage, enabled) {
+  try {
+    storage.setItem(SPLIT_ENABLED_STORAGE_KEY, String(enabled));
+  } catch {
+    // Keep the layout usable for this session when storage is unavailable.
+  }
+}
 
 export function readCachedAiChatModels(storage) {
   try {

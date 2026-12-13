@@ -1,14 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { loadAiChatApiKey, saveAiChatApiKey } from "./aiChatSettings.js";
+import {
+  loadAiChatApiKey,
+  readAiChatSplitEnabled,
+  saveAiChatApiKey,
+  saveAiChatSplitEnabled,
+} from "./aiChatSettings.js";
 
 function storageWith(key) {
   const entries = new Map([["aiChatOpenAiApiKey", key]]);
   return {
     getItem: (name) => entries.get(name) ?? null,
+    setItem: (name, value) => entries.set(name, String(value)),
     removeItem: (name) => entries.delete(name),
   };
 }
+
+test("showing a note beside chat is opt-in and remembers both choices independently of width", () => {
+  const storage = storageWith(null);
+  storage.setItem("aiChatSplitWidth", "420");
+  assert.equal(readAiChatSplitEnabled(storage), false);
+  saveAiChatSplitEnabled(storage, true);
+  assert.equal(readAiChatSplitEnabled(storage), true);
+  saveAiChatSplitEnabled(storage, false);
+  assert.equal(readAiChatSplitEnabled(storage), false);
+  assert.equal(storage.getItem("aiChatSplitWidth"), "420");
+});
+
+test("malformed or unavailable split settings fall back to chat alone", () => {
+  assert.equal(readAiChatSplitEnabled({ getItem: () => "invalid" }), false);
+  const unavailable = () => { throw new Error("storage unavailable"); };
+  assert.equal(readAiChatSplitEnabled({ getItem: unavailable }), false);
+  assert.doesNotThrow(() => saveAiChatSplitEnabled({ setItem: unavailable }, true));
+});
 
 test("native key is restored without relying on WebView storage", async () => {
   const storage = { getItem() { throw new Error("storage unavailable"); } };

@@ -8,8 +8,10 @@ import DiaryPinReset from "./components/DiaryPinReset.jsx";
 import {
   cacheAiChatModels,
   loadAiChatApiKey,
+  readAiChatSplitEnabled,
   readCachedAiChatModels,
   saveAiChatApiKey,
+  saveAiChatSplitEnabled,
 } from "./utils/aiChatSettings.js";
 import LinkedReferences from "./components/LinkedReferences.jsx";
 import StreamWorkspace from "./components/StreamWorkspace.jsx";
@@ -986,7 +988,7 @@ export default function App() {
   const [dragState, setDragState] = useState(null);
   const [aiChatView, setAiChatView] = useState("chat");
   const [aiSourcePhase, setAiSourcePhase] = useState("closed");
-  const [aiSplitRequested, setAiSplitRequested] = useState(false);
+  const [aiSplitRequested, setAiSplitRequested] = useState(() => readAiChatSplitEnabled(localStorage));
   const [aiWorkspaceWidth, setAiWorkspaceWidth] = useState(0);
   const [aiPreferredWidth, setAiPreferredWidth] = useState(() => {
     const width = Number(localStorage.getItem("aiChatSplitWidth"));
@@ -997,6 +999,12 @@ export default function App() {
   const aiSplit = aiChat.isOpen && aiSplitRequested && canSplitAi;
   const aiMaxWidth = Math.max(320, aiWorkspaceWidth - 450);
   const aiSplitWidth = Math.min(aiMaxWidth, Math.max(320, aiPreferredWidth || Math.round(aiWorkspaceWidth * 0.4)));
+
+  function handleToggleAiSplit() {
+    const enabled = !aiSplitRequested;
+    setAiSplitRequested(enabled);
+    saveAiChatSplitEnabled(localStorage, enabled);
+  }
 
   function resizeAiChat(width) {
     setAiPreferredWidth(Math.min(aiMaxWidth, Math.max(320, Math.round(width))));
@@ -1027,7 +1035,6 @@ export default function App() {
     const token = crypto.randomUUID();
     history.pushState({ ...history.state, uniseqChat: token }, "");
     function back() {
-      setAiSplitRequested(false);
       setAiChat((current) => ({ ...current, isOpen: false }));
     }
     window.addEventListener("popstate", back);
@@ -1425,7 +1432,6 @@ export default function App() {
 
   function handleCloseAiChat() {
     if (diaryPrivacy.request?.anchor === "ai-chat") diaryPrivacy.cancelUnlock(diaryPrivacy.request);
-    setAiSplitRequested(false);
     setAiChat((current) => ({ ...current, isOpen: false }));
   }
 
@@ -4874,7 +4880,7 @@ export default function App() {
                   onWindowDrag={showDesktopWindowControls ? handleWindowDragMouseDown : undefined}
                   canSplit={canSplitAi}
                   split={aiSplit}
-                  onToggleSplit={() => setAiSplitRequested(!aiSplit)}
+                  onToggleSplit={handleToggleAiSplit}
                   historyState={aiHistoryState}
                   onRefreshHistory={() => void refreshAiChatSessions()}
                   onRefreshModels={() => setAiModelRefresh((count) => count + 1)}
