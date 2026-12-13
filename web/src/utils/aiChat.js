@@ -284,5 +284,10 @@ export function sourceSelection(text, passage) {
   const excerpt = passage.replaceAll("\r\n", "\n");
   const anchor = body.indexOf(excerpt);
   if (anchor < 0 || body.indexOf(excerpt, anchor + 1) !== -1) return null;
-  return { anchor, head: anchor + excerpt.length };
+  const head = anchor + excerpt.length;
+  // A newer unsaved edit can still contain the old text as a substring.
+  const start = body.lastIndexOf("\n", anchor - 1) + 1;
+  const end = body.indexOf("\n", head);
+  if (body.slice(start, anchor).trim() || body.slice(head, end < 0 ? body.length : end).trim()) return null;
+  return { anchor, head };
 }

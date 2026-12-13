@@ -24,18 +24,25 @@ export function normalizeSyncProgressPhase(value) {
   return normalizeSyncProgressToken(value);
 }
 
+export function syncPathLabel(path) {
+  return path === "uniseq/ai/memory.md" ? "AI chat memory" : path;
+}
+
 export function coerceSyncProgress(value) {
   if (!value || typeof value !== "object") {
     return null;
   }
 
+  const path = typeof value.path === "string" && value.path ? value.path : null;
+  const label = syncPathLabel(path);
+  const detail = typeof value.detail === "string" && value.detail ? value.detail : null;
   return {
     operation: normalizeSyncProgressOperation(value.operation),
     phase: normalizeSyncProgressPhase(value.phase),
     current: normalizeCount(value.current),
     total: normalizeCount(value.total),
-    path: typeof value.path === "string" && value.path ? value.path : null,
-    detail: typeof value.detail === "string" && value.detail ? value.detail : null,
+    path: label,
+    detail: detail && path !== label ? detail.replace(path, label) : detail,
   };
 }
 

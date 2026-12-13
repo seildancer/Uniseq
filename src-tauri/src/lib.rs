@@ -20,8 +20,8 @@ use uniseq_backend::{
 };
 
 mod ai;
-mod ai_sources;
 mod ai_settings;
+mod ai_sources;
 mod diary_password;
 mod sync;
 mod sync_editor;
@@ -398,8 +398,12 @@ struct PreparedAiChatSession {
 
 #[derive(Debug, Clone)]
 enum ActiveAiChatSession {
-    Persisted { session_id: String },
-    Private { session: PersistedAiChatSession },
+    Persisted {
+        session_id: String,
+    },
+    Private {
+        session: Box<PersistedAiChatSession>,
+    },
 }
 
 impl AiChatSessionDto {
@@ -566,7 +570,7 @@ impl WorkspaceController {
                 status: AiChatSessionStatus::Active,
             };
             self.active_ai_chat_session = Some(ActiveAiChatSession::Private {
-                session: session.clone(),
+                session: Box::new(session.clone()),
             });
             return Ok(AiChatSessionOpenDto {
                 session_id: session.session_id,
@@ -1265,8 +1269,14 @@ impl WorkspaceController {
             .map_err(ErrorDto::from)?
             .ok_or_else(|| ErrorDto::sync("sync is not configured"))?;
         let provider = sync_provider_for_config(&workspace_root, &config)?;
-        let summary = sync::resolve_conflict(&workspace_root, &provider, &path, resolution, expected.as_ref())
-            .map_err(ErrorDto::from)?;
+        let summary = sync::resolve_conflict(
+            &workspace_root,
+            &provider,
+            &path,
+            resolution,
+            expected.as_ref(),
+        )
+        .map_err(ErrorDto::from)?;
         if resolution == sync::SyncConflictResolution::KeepBothChats {
             self.notify_ai_write();
         }
@@ -2456,7 +2466,7 @@ async fn ai_chat(
     request_id: String,
     session_id: String,
     context_spec: Option<AiChatContextSpecDto>,
-    _prior_messages: Vec<AiChatMessageDto>,
+    root: String,
     latest_user_message: String,
     api_key: String,
     model: String,
@@ -2484,6 +2494,7 @@ async fn ai_chat(
         &state,
         &request_id,
         cancelled,
+        &root,
         session_id,
         context_spec,
         latest_user_message,
@@ -2508,6 +2519,7 @@ async fn run_ai_chat(
     state: &AppState,
     request_id: &str,
     cancelled: tokio::sync::watch::Receiver<bool>,
+    root: &str,
     session_id: String,
     context_spec: Option<AiChatContextSpecDto>,
     latest_user_message: String,
@@ -2526,18 +2538,15 @@ async fn run_ai_chat(
         return Err(ErrorDto::ai_chat_config("OpenAI API key is required"));
     }
 
-    #[derive(Clone)]
-    enum SessionExecution {
-        PersistedById(String),
-        Inline(PersistedAiChatSession),
-    }
-
-    let session_id = session_id.trim().to_owned();
+    let session_id = session_id.trim();
     let new_session = session_id.is_empty();
-    let (workspace_root, session_execution, session_is_private) = {
-        let mut controller = state.controller.lock().unwrap();
+    let (workspace_root, inline) = {
+        let controller = state.controller.lock().unwrap();
         let workspace_root = controller.session()?.workspace_root();
-        if session_id.is_empty() {
+        if workspace_path_to_string(&workspace_root) != root {
+            return Err(ErrorDto::no_workspace_open());
+        }
+        let inline = if new_session {
             let context_spec = context_spec.ok_or_else(|| {
                 ErrorDto::invalid_ai_chat_message(
                     "AI chat context is required before the first message",
@@ -2572,57 +2581,34 @@ async fn run_ai_chat(
                 last_memory_checkpoint_message_index: 0,
                 status: AiChatSessionStatus::Active,
             };
-            controller.active_ai_chat_session = Some(if private_mode {
-                ActiveAiChatSession::Private {
-                    session: session.clone(),
+            Some(session)
+        } else if private_mode {
+            match controller.active_ai_chat_session.as_ref() {
+                Some(ActiveAiChatSession::Private { session })
+                    if session.session_id == session_id =>
+                {
+                    Some(session.as_ref().clone())
                 }
-            } else {
-                ActiveAiChatSession::Persisted {
-                    session_id: session.session_id.clone(),
-                }
-            });
-            (workspace_root, SessionExecution::Inline(session), private_mode)
+                _ => return Err(ErrorDto::ai_chat_session_missing()),
+            }
         } else {
-            let session_execution = if private_mode {
-                match controller.active_ai_chat_session.as_ref() {
-                    Some(ActiveAiChatSession::Private { session })
-                        if session.session_id == session_id =>
-                    {
-                        SessionExecution::Inline(session.clone())
-                    }
-                    _ => return Err(ErrorDto::ai_chat_session_missing()),
-                }
-            } else {
-                SessionExecution::PersistedById(session_id.clone())
-            };
-            controller.active_ai_chat_session = Some(if private_mode {
-                match session_execution.clone() {
-                    SessionExecution::Inline(session) => ActiveAiChatSession::Private { session },
-                    SessionExecution::PersistedById(_) => unreachable!(),
-                }
-            } else {
-                ActiveAiChatSession::Persisted {
-                    session_id: session_id.clone(),
-                }
-            });
-            (workspace_root, session_execution, private_mode)
-        }
+            None
+        };
+        (workspace_root, inline)
     };
 
-    let mut session = {
+    let (mut session, memory) = {
         let _history = state.ai_history_lock.lock().unwrap();
-        match session_execution {
-            SessionExecution::Inline(session) => session,
-            SessionExecution::PersistedById(session_id) => {
-                read_ai_chat_session(&workspace_root, &session_id)?
-            }
-        }
-    };
-    let memory = if session_is_private {
-        String::new()
-    } else {
-        let _history = state.ai_history_lock.lock().unwrap();
-        read_ai_chat_memory(&workspace_root)?
+        let session = match inline {
+            Some(snapshot) => snapshot,
+            None => read_ai_chat_session(&workspace_root, session_id)?,
+        };
+        let memory = if private_mode {
+            String::new()
+        } else {
+            read_ai_chat_memory(&workspace_root)?
+        };
+        (session, memory)
     };
     let system_prompt = build_ai_prompt_with_memory(&session.system_prompt, &memory);
     let prior_messages = recent_ai_chat_messages(&session.messages);
@@ -2656,7 +2642,7 @@ async fn run_ai_chat(
     let session = tauri::async_runtime::spawn_blocking(move || {
         let _history = history_lock.lock().unwrap();
 
-        if !session_is_private {
+        if !private_mode {
             check_ai_session_before_append(&persist_root, &mut session, new_session)?;
         }
         if session.messages.is_empty() {
@@ -2675,7 +2661,7 @@ async fn run_ai_chat(
         session.user_turn_count = session.user_turn_count.saturating_add(1);
         session.status = AiChatSessionStatus::Active;
         session.updated_at = unix_timestamp_string();
-        if !session_is_private {
+        if !private_mode {
             write_ai_chat_session(&persist_root, &session)?;
         }
         Ok(session)
@@ -2688,9 +2674,9 @@ async fn run_ai_chat(
     let same_workspace = controller
         .session()
         .is_ok_and(|session| session.workspace_root() == workspace_root);
-    if same_workspace && session_is_private {
+    if same_workspace && private_mode {
         controller.active_ai_chat_session = Some(ActiveAiChatSession::Private {
-            session: session.clone(),
+            session: Box::new(session.clone()),
         });
     } else if same_workspace {
         controller.notify_ai_write();
@@ -2700,10 +2686,11 @@ async fn run_ai_chat(
     }
     drop(controller);
 
-    if !session_is_private && !stopped {
+    if !private_mode && !stopped {
         let memory_lock = state.ai_memory_lock.clone();
         let history_lock = state.ai_history_lock.clone();
         let session_id = session.session_id.clone();
+        let completed_messages = session.messages.clone();
         let app = app.clone();
         // Serialize memory rewrites, but never hold up the answer or overwrite newer turns.
         tauri::async_runtime::spawn_blocking(move || {
@@ -2712,25 +2699,30 @@ async fn run_ai_chat(
                 let _history = history_lock.lock().unwrap();
                 read_ai_chat_session(&workspace_root, &session_id)
             };
-            if let Ok(snapshot) = snapshot {
-                if let Ok(true) = update_ai_memory_from_session_delta(
+            // A delayed task must not send a different device's transcript.
+            if let Ok(snapshot) = snapshot
+                && snapshot.messages == completed_messages
+                && let Ok(true) = update_ai_memory_from_session_delta(
                     &workspace_root,
                     &snapshot,
                     &api_key,
                     &history_lock,
-                ) {
-                    let state = app.state::<AppState>();
-                    let controller = state.controller.lock().unwrap();
-                    if controller.session().is_ok_and(|s| s.workspace_root() == workspace_root) {
-                        controller.notify_ai_write();
-                    }
+                )
+            {
+                let state = app.state::<AppState>();
+                let controller = state.controller.lock().unwrap();
+                if controller
+                    .session()
+                    .is_ok_and(|s| s.workspace_root() == workspace_root)
+                {
+                    controller.notify_ai_write();
                 }
             }
         });
     }
     Ok(AiChatResponseDto {
         assistant_text,
-        session: AiChatSessionDto::from_session(session, session_is_private),
+        session: AiChatSessionDto::from_session(session, private_mode),
         stopped,
     })
 }
@@ -2750,13 +2742,12 @@ fn resolve_sync_conflict(
     resolution: sync::SyncConflictResolution,
     expected: Option<sync::SyncConflictState>,
 ) -> CommandResult<sync::SyncRunSummary> {
-    let _guard = state
-        .sync_lock
-        .try_lock()
-        .map_err(|_| {
-            ErrorDto::sync("Wait for workspace sync to finish before resolving a conflict")
-        })?;
-    let _history = path.starts_with("uniseq/ai/").then(|| state.ai_history_lock.lock().unwrap());
+    let _guard = state.sync_lock.try_lock().map_err(|_| {
+        ErrorDto::sync("Wait for workspace sync to finish before resolving a conflict")
+    })?;
+    let _history = path
+        .starts_with("uniseq/ai/")
+        .then(|| state.ai_history_lock.lock().unwrap());
     state
         .controller
         .lock()
@@ -3379,7 +3370,7 @@ fn build_ai_chat_session(
             build_page_ai_chat_session(session, &page_id, char_budget)
         }
         AiChatContextSpecDto::StreamSingle { stream_name } => {
-            build_stream_ai_chat_session(session, &[stream_name.clone()], char_budget)
+            build_stream_ai_chat_session(session, std::slice::from_ref(stream_name), char_budget)
         }
         AiChatContextSpecDto::StreamDual { stream_names } => {
             if stream_names.is_empty() {
@@ -3478,16 +3469,16 @@ fn build_page_ai_chat_session(
                     .unwrap_or_else(|| page_id_to_string(&linked_ref.source_page_id));
                 let source_id = page_id_to_string(&linked_ref.source_page_id);
                 let source_block = if linked_ref.block.markdown.trim().is_empty() {
-                    linked_ref.block.content.trim().to_owned()
+                    &linked_ref.block.content
                 } else {
-                    linked_ref.block.markdown.trim().to_owned()
+                    &linked_ref.block.markdown
                 };
                 if !ai_sources::push_note(
                     &mut context_body,
                     &mut sources,
                     &linked_ref.source_page_id,
                     &format!("\n{target_prefix}: {source_title}"),
-                    &source_block,
+                    source_block,
                     &mut remaining_chars,
                     false,
                 ) {
@@ -4043,13 +4034,16 @@ fn read_ai_chat_session(
             ErrorDto::io(&path, &error)
         }
     })?;
-    let session: PersistedAiChatSession = serde_json::from_str(&contents).map_err(|error| ErrorDto {
-        code: "ai_chat_session_invalid",
-        message: format!("failed to parse AI chat session: {error}"),
-        path: Some(workspace_path_to_string(&path)),
-    })?;
+    let session: PersistedAiChatSession =
+        serde_json::from_str(&contents).map_err(|error| ErrorDto {
+            code: "ai_chat_session_invalid",
+            message: format!("failed to parse AI chat session: {error}"),
+            path: Some(workspace_path_to_string(&path)),
+        })?;
     if session.session_id != session_id {
-        return Err(ErrorDto::invalid_ai_chat_message("Chat ID does not match its file"));
+        return Err(ErrorDto::invalid_ai_chat_message(
+            "Chat ID does not match its file",
+        ));
     }
     Ok(session)
 }
@@ -4262,7 +4256,12 @@ Return only Markdown for memory.md. Keep it under about {AI_MEMORY_TARGET_WORDS}
         ai::ChatError::Request(message) => ErrorDto::ai_chat_request(message),
     })?;
     let _history = history_lock.lock().unwrap();
-    commit_ai_memory(workspace_root, session, &current_memory, rewritten_memory.trim())
+    commit_ai_memory(
+        workspace_root,
+        session,
+        &current_memory,
+        rewritten_memory.trim(),
+    )
 }
 
 // A later turn may have been appended while the rewrite was running. Only
@@ -4276,7 +4275,8 @@ fn commit_ai_memory(
     let mut latest = read_ai_chat_session(root, &snapshot.session_id)?;
     if latest.created_at != snapshot.created_at
         || !latest.messages.starts_with(&snapshot.messages)
-        || latest.last_memory_checkpoint_message_index != snapshot.last_memory_checkpoint_message_index
+        || latest.last_memory_checkpoint_message_index
+            != snapshot.last_memory_checkpoint_message_index
         || read_ai_chat_memory(root)? != previous
     {
         return Ok(false);
@@ -4817,7 +4817,8 @@ mod tests {
         fs::write(
             sessions_dir.join("wrong-id.json"),
             serde_json::to_vec(&valid).unwrap(),
-        ).unwrap();
+        )
+        .unwrap();
         assert!(read_ai_chat_session(&root, "wrong-id").is_err());
         fs::write(
             sessions_dir.join("edited-session.json"),
@@ -5038,13 +5039,17 @@ mod tests {
         let other = vec!["journals".to_owned(), "diary".to_owned()];
         assert!(read_stream_order(&root).is_none());
         let save = |names: &[String], migrate| {
-            controller.set_stream_order(&root_name, names.to_vec(), migrate).unwrap()
+            controller
+                .set_stream_order(&root_name, names.to_vec(), migrate)
+                .unwrap()
         };
         assert_eq!(save(&order, true), order);
         assert_eq!(save(&other, true), order);
-        assert!(controller
-            .set_stream_order("other", other.clone(), false)
-            .is_err());
+        assert!(
+            controller
+                .set_stream_order("other", other.clone(), false)
+                .is_err()
+        );
         assert_eq!(read_stream_order(&root), Some(order));
         save(&other, false);
         assert_eq!(read_stream_order(&root), Some(other));

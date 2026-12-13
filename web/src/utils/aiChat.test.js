@@ -69,6 +69,9 @@ test("citations require a known source, leave links, wiki syntax and code alone"
 test("citation selection checks the live note and accounts for Unicode and CRLF", () => {
   assert.deepEqual(sourceSelection("🌿\r\n소스\r\n원문", "소스\n원문"), { anchor: 3, head: 8 });
   assert.equal(sourceSelection("changed", "before"), null);
+  assert.equal(sourceSelection("- changed today", "- changed"), null);
+  assert.equal(sourceSelection("before original", "original"), null);
+  assert.deepEqual(sourceSelection("  - nested  \n", "- nested"), { anchor: 2, head: 10 });
   assert.equal(sourceSelection("abc\nabc", "abc"), null);
   assert.equal(sourceSelection("abc", ""), null);
 });

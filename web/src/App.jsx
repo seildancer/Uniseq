@@ -55,7 +55,7 @@ import { useMobileKeyboard, useMobileKeyboardForced } from "./hooks/useMobileKey
 import { useMobilePanelSwipe } from "./hooks/useMobilePanelSwipe.js";
 import { useDiaryPrivacy } from "./hooks/useDiaryPrivacy.js";
 import { MobileKeyboardBar } from "./components/MobileKeyboardBar.jsx";
-import { coerceSyncProgress, createSyncProgressStore } from "./utils/syncProgress.js";
+import { coerceSyncProgress, createSyncProgressStore, syncPathLabel } from "./utils/syncProgress.js";
 import { resolveRemoteWorkspaceSelection, retainRemoteWorkspaceSelection } from "./utils/remoteWorkspace.js";
 import { attachTouchDragListeners, startLongPressTouchDrag } from "./utils/touchDrag.js";
 import { readWorkspaceNavigation, writeWorkspaceNavigation } from "./utils/workspaceNavigation.js";
@@ -1579,7 +1579,8 @@ export default function App() {
   }
 
   async function handleSelectAiChatSession(sessionId) {
-    if (!sessionId || sessionId === aiChat.sessionId || aiChat.loadingSession || aiChatRequestRef.current) {
+    const reloading = sessionId === aiChat.sessionId;
+    if (!sessionId || (reloading && !aiChat.error) || aiChat.loadingSession || aiChatRequestRef.current) {
       return;
     }
     const seq = ++aiChatOpenSeqRef.current;
@@ -1595,6 +1596,7 @@ export default function App() {
       }
       setAiChat((current) => ({
         ...applyLoadedAiChatSession(session, current, isMobile, current.apiKey, current.model),
+        draft: reloading ? current.draft || current.retryMessage : "",
         navigationContextSpec: buildAiChatContextSpec(selection, dualStreamNames),
         isOpen: current.isOpen,
       }));
@@ -1645,6 +1647,7 @@ export default function App() {
     if (!next) return;
     const locked = isDiaryStream(next.streamName) && diaryPrivacy.diaryBlurEnabled;
     if (locked) {
+      setAiChat((current) => ({ ...current, navigationContextSpec: buildAiChatContextSpec(next) }));
       handleNavigateToPageId(source.page_id);
       return;
     }
@@ -1706,11 +1709,12 @@ export default function App() {
         // Update at most once per frame pair instead of re-rendering the workspace per token.
         if (!flushTimer) flushTimer = setTimeout(flushDeltas, 32);
       });
+      if (requestSeq !== aiChatOpenSeqRef.current) return;
       const response = await invoke("ai_chat", {
         requestId,
         sessionId: aiChat.sessionId,
         contextSpec: aiChat.contextSpec,
-        priorMessages: [],
+        root: workspaceRoot.replaceAll("\\", "/"),
         latestUserMessage,
         apiKey,
         model: aiChatModel,
@@ -5185,7 +5189,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => void loadSyncConflictDetail(conflict.path)}
                               >
-                                <span>{conflict.path}</span>
+                                <span>{syncPathLabel(conflict.path)}</span>
                                 <small>{conflict.message}</small>
                               </button>
                             ))}
@@ -5193,7 +5197,7 @@ export default function App() {
                           {syncConflictDetail ? (
                             <div className="sync-diff">
                               <div className="sync-diff-head">
-                                <strong>{syncConflictDetail.path}</strong>
+                                <strong>{syncPathLabel(syncConflictDetail.path)}</strong>
                                 <div>
                                   <button
                                     className="secondary-button"
@@ -5203,7 +5207,7 @@ export default function App() {
                                   >
                                     {syncConflictDetail.local_deleted && syncConflictDetail.path.startsWith("uniseq/ai/") ? "Delete remote file" : "Use local"}
                                   </button>
-                                  {syncConflictDetail.path.startsWith("uniseq/ai/sessions/") &&
+                                  {/^uniseq\/ai\/sessions\/[^/]+\.json$/.test(syncConflictDetail.path) &&
                                     !syncConflictDetail.local_deleted && !syncConflictDetail.local_invalid &&
                                     syncConflictDetail.remote_version != null && !syncConflictDetail.remote_invalid && (
                                     <button className="secondary-button" type="button" disabled={busyAction === "resolve-sync"}

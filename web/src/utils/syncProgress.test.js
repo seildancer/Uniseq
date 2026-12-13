@@ -18,6 +18,14 @@ test("normalizeSyncProgressPhase accepts pascal case enum values", () => {
   assert.equal(normalizeSyncProgressPhase("deleting_remote"), "deleting_remote");
 });
 
+test("sync displays chat memory by purpose and preserves user note paths", () => {
+  const path = "uniseq/ai/memory.md";
+  const progress = coerceSyncProgress({ path, detail: `Uploading ${path}` });
+  assert.equal(progress.path, "AI chat memory");
+  assert.equal(progress.detail, "Uploading AI chat memory");
+  assert.equal(coerceSyncProgress({ path: "pages/memory.md" }).path, "pages/memory.md");
+});
+
 test("coerceSyncProgress normalizes a raw progress payload into the UI shape", () => {
   assert.deepEqual(coerceSyncProgress({
     operation: "Sync",
