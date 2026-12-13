@@ -1,3 +1,12 @@
+import pageLeafName from "./pageLeafName.js";
+import { isDiaryStream } from "./streamWorkspace.js";
+
+export function includesDiary(spec) {
+  return spec?.kind === "stream_single"
+    ? isDiaryStream(spec.stream_name)
+    : spec?.kind === "stream_dual" && spec.stream_names.some(isDiaryStream);
+}
+
 export function buildAiChatContextSpec(selection, dualStreamNames = []) {
   if (!selection || typeof selection !== "object") {
     return null;
@@ -182,6 +191,17 @@ export function sameAiChatContext(left, right) {
     );
   }
   return false;
+}
+
+export function chatSourceHeading(source) {
+  if (!source) return { title: "Choose a page or stream", hint: "Ask a question…" };
+  if (source.kind === "page") {
+    return { title: pageLeafName(source.page_id), hint: "Ask about this page…" };
+  }
+  return {
+    title: aiChatScopeLabel(source),
+    hint: source.kind === "stream_dual" ? "Ask about these streams…" : "Ask about this stream…",
+  };
 }
 
 export function shouldStartAiChatForSelection(

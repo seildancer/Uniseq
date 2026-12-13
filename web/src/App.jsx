@@ -28,6 +28,7 @@ import {
   beginAiChatResponse,
   appendAiChatDelta,
   buildAiChatContextSpec,
+  includesDiary,
   createClosedAiChatState,
   createOpeningAiChatState,
   normalizeAiChatModel,
@@ -640,7 +641,7 @@ function PageTree({
             <div
               className={rowClassName}
               style={{ "--page-tree-depth": depth }}
-              data-page-row="true"
+              data-page-row={pickerMode ? undefined : "true"}
               data-page-id={page.page_id}
             >
               {hasChildren ? (
@@ -674,6 +675,8 @@ function PageTree({
                 className="page-tree-item"
                 type="button"
                 disabled={isDisabled}
+                aria-pressed={pickerMode ? isPicked : undefined}
+                title={pickerMode ? pageLabel(page) : undefined}
                 data-no-window-drag="true"
                 onPointerDown={(event) => {
                   if (!pickerMode && !isDisabled) {
@@ -746,6 +749,25 @@ function PageTree({
         );
       })}
     </ul>
+  );
+}
+
+function ChatPageTree({ nodes, pagesById, sidebarExpanded, value, onSelect }) {
+  // Browsing chat sources should never collapse or expand the actual sidebar.
+  const [expanded, setExpanded] = useState(() => {
+    const initial = { ...sidebarExpanded };
+    for (const id of collectAncestorPageIds(value, pagesById)) initial[id] = true;
+    return initial;
+  });
+  return (
+    <PageTree
+      nodes={nodes}
+      expandedPageIds={expanded}
+      onTogglePageTree={(id) => setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))}
+      pickerMode
+      pickerValue={value}
+      onPickerSelect={onSelect}
+    />
   );
 }
 
@@ -884,6 +906,7 @@ export default function App() {
     createClosedAiChatState("", readStoredAiChatModel())
   ));
   const [aiChatKeyLoading, setAiChatKeyLoading] = useState(true);
+  const chatLocked = diaryPrivacy.diaryBlurEnabled && includesDiary(aiChat.contextSpec);
   const [aiChatKeyError, setAiChatKeyError] = useState("");
   const aiChatKeyLoadRef = useRef(null);
   useEffect(() => {
@@ -1400,6 +1423,7 @@ export default function App() {
   }, [mode, workspaceRoot]);
 
   function handleCloseAiChat() {
+    if (diaryPrivacy.request?.anchor === "ai-chat") diaryPrivacy.cancelUnlock(diaryPrivacy.request);
     setAiSplitRequested(false);
     setAiChat((current) => ({ ...current, isOpen: false }));
   }
@@ -1456,14 +1480,18 @@ export default function App() {
 
     const previousSessionId = aiChat.sessionId;
     const seq = ++aiChatOpenSeqRef.current;
+    // Locked scopes can use ai_chat's inline session creation on first send.
+    const deferContext = diaryPrivacy.diaryBlurEnabled && includesDiary(contextSpec);
     setAiChat((current) => ({
       ...createOpeningAiChatState(isMobile, current.apiKey, current.model),
+      loadingSession: !deferContext,
       contextSpec,
       navigationContextSpec,
       isPrivate: privateMode,
       sessions: current.sessions,
       draft: preserveDraft ? current.draft : "",
     }));
+    if (deferContext) return;
     try {
       const openedSession = await invoke("open_ai_chat_session", {
         root: workspace.root_path.replaceAll("\\", "/"),
@@ -1495,6 +1523,12 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (chatLocked && aiChat.sending && aiChat.requestReady) {
+      void handleStopAiChat();
+    }
+  }, [chatLocked, aiChat.sending, aiChat.requestReady]);
+
   async function handleOpenAiChat() {
     if (isMobile) handleSetSidebarCollapsed(true);
     if (isMobile && (aiChat.contextSpec || aiChat.sessionId)) {
@@ -1523,7 +1557,7 @@ export default function App() {
   }
 
   useLayoutEffect(() => {
-    // Follow navigation only before the first turn. An explicit dropdown choice
+    // Follow navigation only before the first turn. An explicit source choice
     // stays selected until the main panel moves to a different scope.
     if (
       aiChat.isOpen &&
@@ -1646,6 +1680,7 @@ export default function App() {
 
   async function handleSubmitAiChat(event, retry = false) {
     event?.preventDefault();
+    if (chatLocked) return;
     const latestUserMessage = retry ? aiChat.retryMessage : aiChat.draft.trim();
     if (!latestUserMessage || aiChat.needsReload || aiChat.loadingSession || aiChatRequestRef.current
       || (!aiChat.sessionId && !aiChat.contextSpec)) return;
@@ -1738,17 +1773,6 @@ export default function App() {
       if (aiChatRequestRef.current === requestId) aiChatRequestRef.current = "";
       if (aiChatCompletionRef.current === completion) aiChatCompletionRef.current = null;
       finishResponse();
-    }
-  }
-
-  async function handleSaveAiChatNote({ content, title, parentPageId }) {
-    const pageId = parentPageId ? `${parentPageId}/${title.trim()}` : `pages:${title.trim()}`;
-    try {
-      await invoke("save_ai_chat_note", { pageId, text: content });
-      await loadWorkspaceLists();
-      return pageId;
-    } catch (error) {
-      throw new Error(formatError(normalizeError(error)));
     }
   }
 
@@ -4816,19 +4840,26 @@ export default function App() {
               )}
               {isMobile || aiChat.isOpen ? (
                 <AiChatPanel
+                  diaryPrivacy={diaryPrivacy}
+                  locked={chatLocked}
                   key={workspace.root_path}
                   isOpen={aiChat.isOpen}
                   isMobile={isMobile}
                   contextSpec={aiChat.contextSpec}
                   openingContextSpec={buildAiChatContextSpec(selection, dualStreamNames)}
-                  scopeOptions={[
-                    ...orderedStreamNames.map((name) => ({ label: name, spec: { kind: "stream_single", stream_name: name } })),
-                    ...(dualStreamNames.length >= 2 ? [{ label: dualStreamNames.slice(0, 2).join(" + "), spec: { kind: "stream_dual", stream_names: dualStreamNames.slice(0, 2) } }] : []),
-                    ...regularPages.map((page) => ({ label: page.page_id.replace(/^pages:/, "").replaceAll("/", " / "), spec: { kind: "page", page_id: page.page_id } })),
-                  ]}
+                  streamNames={orderedStreamNames}
+                  dualStreamNames={dualStreamNames}
+                  renderPagePicker={pageTree.length ? (onSelect) => (
+                    <ChatPageTree
+                      nodes={pageTree}
+                      pagesById={regularPagesById}
+                      sidebarExpanded={expandedPageIds}
+                      value={aiChat.contextSpec?.page_id}
+                      onSelect={onSelect}
+                    />
+                  ) : null}
                   stopping={aiChat.stopping}
                   requestReady={aiChat.requestReady}
-                  onSaveToNote={handleSaveAiChatNote}
                   responseStatus={aiChat.responseStatus}
                   canRetry={Boolean(!aiChat.needsReload && aiChat.error && aiChat.retryMessage)}
                   onStop={() => void handleStopAiChat()}
@@ -4858,10 +4889,6 @@ export default function App() {
                   historyState={aiHistoryState}
                   onRefreshHistory={() => void refreshAiChatSessions()}
                   onRefreshModels={() => setAiModelRefresh((count) => count + 1)}
-                  onOpenNote={(pageId) => {
-                    handleCloseAiChat();
-                    handleNavigateToPageId(pageId);
-                  }}
                   onClose={handleCloseAiChat}
                   onNewChat={(scope, preserveDraft) => void handleNewAiChat(scope, preserveDraft)}
                   onNewPrivateChat={(scope, preserveDraft) => void handleNewPrivateAiChat(scope, preserveDraft)}

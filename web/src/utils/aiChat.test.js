@@ -7,6 +7,8 @@ import {
   appendAiChatDelta,
   beginAiChatResponse,
   aiChatScopeLabel,
+  chatSourceHeading,
+  includesDiary,
   createClosedAiChatState,
   applyOpenedAiChatSession,
   applyLoadedAiChatSession,
@@ -23,6 +25,19 @@ import {
   sameAiChatContext,
   shouldStartAiChatForSelection,
 } from "./aiChat.js";
+
+test("diary lock follows the selected streams and loaded conversation scope", () => {
+  assert.equal(includesDiary(null), false);
+  assert.equal(includesDiary({ kind: "page", page_id: "diary" }), false);
+  assert.equal(includesDiary({ kind: "stream_single", stream_name: "diary" }), true);
+  for (const names of [["diary", "work"], ["work", "diary"], ["work", "ideas"]]) {
+    const spec = buildAiChatContextSpec({ kind: "stream_dual" }, names);
+    assert.equal(includesDiary(spec), names.includes("diary"));
+  }
+  const session = { context_spec: { kind: "stream_single", stream_name: "work" } };
+  const loaded = applyLoadedAiChatSession(session, { contextSpec: { kind: "stream_single", stream_name: "diary" } }, false);
+  assert.equal(includesDiary(loaded.contextSpec), false);
+});
 
 test("sync leaves the current transcript and draft alone until explicit reload", () => {
   const current = { sessionId: "chat", draft: "unfinished", messages: [], sending: true };
@@ -270,6 +285,29 @@ test("scope labels preserve individual streams, both streams, and topic hierarch
     aiChatScopeLabel({ kind: "page", page_id: "pages:Research/Questions" }),
     "Research / Questions",
   );
+});
+
+test("new chat shows only the page name in the heading and keeps the full path for the tooltip", () => {
+  const page = { kind: "page", page_id: "pages:hobby/travel/What next?" };
+  assert.deepEqual(chatSourceHeading(page), {
+    title: "What next?", hint: "Ask about this page…",
+  });
+  assert.equal(aiChatScopeLabel(page), "hobby / travel / What next?");
+  assert.equal(chatSourceHeading({ kind: "page", page_id: "pages:idea" }).title, "idea");
+});
+
+test("new chat uses stream names as the heading and matches the question hint to the selection", () => {
+  const diary = { kind: "stream_single", stream_name: "diary" };
+  const streams = { kind: "stream_dual", stream_names: ["journals", "diary"] };
+  assert.deepEqual(chatSourceHeading(diary), {
+    title: "diary", hint: "Ask about this stream…",
+  });
+  assert.deepEqual(chatSourceHeading(streams), {
+    title: "journals + diary", hint: "Ask about these streams…",
+  });
+  assert.deepEqual(chatSourceHeading(null), {
+    title: "Choose a page or stream", hint: "Ask a question…",
+  });
 });
 
 test("loading another saved chat clears failed-request state and restores that chat's scope", () => {

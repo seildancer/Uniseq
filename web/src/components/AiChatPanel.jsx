@@ -9,7 +9,9 @@ import {
 import ReactMarkdown from "react-markdown";
 import breaks from "remark-breaks";
 import gfm from "remark-gfm";
-import { aiChatScopeLabel, linkNoteCitations, sameAiChatContext } from "../utils/aiChat.js";
+import { aiChatScopeLabel, chatSourceHeading, includesDiary, linkNoteCitations } from "../utils/aiChat.js";
+import ChatSourcePicker from "./ChatSourcePicker.jsx";
+import { DiaryPinInput } from "./DiaryPinControl.jsx";
 import "./AiChatPanel.css";
 import { MobilePanelGradient } from "./MobilePanelGradient.jsx";
 
@@ -22,7 +24,6 @@ const markdownComponents = {
     </div>
   ),
 };
-const invalidNoteName = /[\\/:*?"<>|]/;
 
 function sessionDate(value) {
   const date = /^\d+$/.test(value) ? new Date(Number(value) * 1000) : new Date(value);
@@ -30,17 +31,14 @@ function sessionDate(value) {
 }
 
 const ICON_PATHS = {
-  close: "m5 5 10 10M15 5 5 15",
   split: "M3 4h14v12H3zM11 4v12",
   key: "M12 3a4 4 0 1 1-2.9 6.8L4 15.9V18H2v-4l6.9-6.9A4 4 0 0 1 12 3Z",
   plus: "M10 4v12M4 10h12",
-  chevron: "m6 8 4 4 4-4",
   back: "m11 5-5 5 5 5M6 10h10",
   history: "M3 6v4h4M3.6 10a6.5 6.5 0 1 1 1.8 4.5M10 6v4l3 2",
   send: "M10 16V4M5 9l5-5 5 5",
   stop: "M6 6h8v8H6z",
   copy: "M7 7h9v9H7zM4 12V4h8",
-  save: "M5 3h10v14l-5-3-5 3z",
   lock: "M6 8V6a4 4 0 0 1 8 0v2M5 8h10v9H5z",
   eye: "M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5Zm8-2a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
 };
@@ -204,10 +202,14 @@ function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, model
           <p>
             <span className="ai-saved-dot" /> Key saved on this device
           </p>
-          <p role="status">{modelError ? "Could not verify model access."
-            : models === null ? "Checking model access…"
-            : models.length ? "Models available" : "No compatible models available"}</p>
-          {modelError && <button className="ai-text-button" type="button" onClick={onRefreshModels}>Check again</button>}
+          {modelError ? (
+            <p role="status">
+              Could not verify model access.{" "}
+              <button className="ai-text-button" type="button" onClick={onRefreshModels}>Check again</button>
+            </p>
+          ) : models?.length === 0 && (
+            <p role="status">No compatible models available</p>
+          )}
           <div className="ai-key-mask" aria-label="API key is hidden">
             &#8226;&#8226;&#8226;&#8226; &#8226;&#8226;&#8226;&#8226;
             &#8226;&#8226;&#8226;&#8226;
@@ -237,7 +239,7 @@ function KeySetup({ apiKey, onSave, onDone, disabled, loadError, isMobile, model
   );
 }
 
-const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, openSource }) {
+const ChatMessage = memo(function ChatMessage({ message, streaming, openSource }) {
   const sources = message.citations;
   const cite = !streaming && message.role === "assistant" && sources;
   function Citation({ node, children }) {
@@ -298,9 +300,6 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, open
             label={copied ? "Copied" : "Copy answer"}
             onClick={copy}
           />
-          <button className="ai-text-button ai-save-action" type="button" onClick={() => onSave(message.content)}>
-            <Icon name="save" /> Save to note
-          </button>
           {copied && <span role="status">Copied</span>}
         </div>
       )}
@@ -313,7 +312,26 @@ const ChatMessage = memo(function ChatMessage({ message, streaming, onSave, open
   );
 });
 
+function ChatPinDialog({ privacy, request, onCancel }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    ref.current.showModal();
+  }, []);
+  return (
+    <dialog ref={ref} className="ai-pin-dialog" aria-labelledby="ai-pin-title" onCancel={onCancel}>
+      <strong id="ai-pin-title">Diary is locked</strong>
+      <p>{request.onUnlock
+        ? "This chat includes Diary. Enter your PIN to unlock it and send your message."
+        : "This conversation includes Diary. Enter your PIN to read it."}</p>
+      <DiaryPinInput request={request} onConfirm={privacy.confirmUnlock} showLock />
+      <button type="button" className="ai-text-button" onClick={onCancel}>Cancel</button>
+    </dialog>
+  );
+}
+
 export default function AiChatPanel({
+  diaryPrivacy,
+  locked,
   isOpen,
   isMobile,
   isPrivate,
@@ -321,7 +339,9 @@ export default function AiChatPanel({
   activeSessionId,
   contextSpec,
   openingContextSpec,
-  scopeOptions = [],
+  streamNames,
+  dualStreamNames,
+  renderPagePicker,
   previewSummary,
   truncated,
   messages,
@@ -348,7 +368,6 @@ export default function AiChatPanel({
   historyState,
   onRefreshHistory,
   onRefreshModels,
-  onOpenNote,
   onClose,
   onNewChat,
   onNewPrivateChat,
@@ -360,7 +379,6 @@ export default function AiChatPanel({
   onSubmit,
   onStop,
   onRetry,
-  onSaveToNote,
 }) {
   const dialogRef = useRef(null);
   const sourceHandler = useRef(onOpenSource);
@@ -373,47 +391,51 @@ export default function AiChatPanel({
   const headingRef = useRef(null);
   const previousActionRef = useRef(null);
   const [view, setView] = useState("chat");
+  const [sourcePhase, setSourcePhase] = useState("closed");
   const [showLatest, setShowLatest] = useState(false);
-  const [saveContent, setSaveContent] = useState("");
-  const [saveTitle, setSaveTitle] = useState("AI notes");
-  const [saveParent, setSaveParent] = useState("");
-  const [savingNote, setSavingNote] = useState(false);
-  const [saveError, setSaveError] = useState("");
-  const [savedNote, setSavedNote] = useState("");
   const [deleteTarget, setDeleteTarget] = useState(null);
   const newThread = messages.length === 0;
   const needsSetup = view === "chat" && !apiKey && newThread;
+  const lockedHistory = locked && !newThread;
+  const pickingSource = sourcePhase === "open";
+  useEffect(() => {
+    if (!isOpen || !newThread || view !== "chat") setSourcePhase("closed");
+  }, [isOpen, newThread, view]);
+  const { requestUnlock, request } = diaryPrivacy;
+  const pinRequest = request?.anchor === "ai-chat" ? request : null;
+  const dismissedPin = useRef(false);
+  function cancelChatPin() {
+    diaryPrivacy.cancelUnlock(pinRequest);
+    if (lockedHistory) {
+      dismissedPin.current = true;
+      setView("history");
+    }
+  }
+  useEffect(() => {
+    if (!isOpen || !lockedHistory) {
+      dismissedPin.current = false;
+    } else if (!loadingSession && view === "chat" && !dismissedPin.current) {
+      requestUnlock("ai-chat");
+    }
+  }, [isOpen, lockedHistory, loadingSession, view, activeSessionId, requestUnlock]);
+  const sessionLocked = (session) => diaryPrivacy.diaryBlurEnabled && includesDiary(session.context_spec);
+  const sessionTitle = (session) => session.title || "Untitled chat";
   const busy = sending || loadingSession;
   const scopeLabel = aiChatScopeLabel(contextSpec);
   const contextKey = JSON.stringify(contextSpec);
-  const choices = scopeOptions.some((option) =>
-    sameAiChatContext(option.spec, contextSpec),
-  )
-    ? scopeOptions
-    : [{ label: scopeLabel, spec: contextSpec }, ...scopeOptions].filter(
-        (option) => option.spec,
-      );
-  const selectedScope = JSON.stringify(
-    choices.find((option) => sameAiChatContext(option.spec, contextSpec))
-      ?.spec ?? contextSpec,
-  );
+  const sourceHeading = chatSourceHeading(contextSpec);
   function openView(nextView) {
     previousActionRef.current = document.activeElement;
     setView(nextView);
   }
 
-  const previewSave = useCallback((content) => {
-    const firstLine = content.split("\n").find((line) => line.trim()) ?? "";
-    const title = firstLine.trim().replace(/^#+\s*/, "").replace(/[\\/:*?"<>|]/g, "").trim();
-    setSaveTitle(title.slice(0, 72).trim() || "AI notes");
-    setSaveParent(openingContextSpec?.kind === "page" ? openingContextSpec.page_id : "");
-    setSaveContent(content);
-    setSaveError("");
-    openView("save");
-  }, [openingContextSpec?.kind, openingContextSpec?.page_id]);
-
   function returnToChat() {
     setView("chat");
+  }
+  function goBack() {
+    if (view !== "chat") returnToChat();
+    else if (pickingSource) setSourcePhase("closing");
+    else onClose();
   }
   function newChat(
     privateMode = isPrivate,
@@ -423,6 +445,7 @@ export default function AiChatPanel({
     if (privateMode) onNewPrivateChat(spec, preserveDraft);
     else onNewChat(spec, preserveDraft);
     returnToChat();
+    if (!isMobile) textareaRef.current?.focus({ preventScroll: true });
   }
   function jumpToLatest() {
     followRef.current = true;
@@ -432,25 +455,6 @@ export default function AiChatPanel({
     });
     setShowLatest(false);
   }
-  async function saveNote(event) {
-    event.preventDefault();
-    setSavingNote(true);
-    setSaveError("");
-    try {
-      const pageId = await onSaveToNote({
-        content: saveContent,
-        title: saveTitle,
-        parentPageId: saveParent,
-      });
-      setSavedNote(pageId);
-      returnToChat();
-    } catch (problem) {
-      setSaveError(problem.message);
-    } finally {
-      setSavingNote(false);
-    }
-  }
-
   useLayoutEffect(() => {
     followRef.current = true;
   }, [contextKey, messages[0]?.content]);
@@ -461,14 +465,14 @@ export default function AiChatPanel({
       el.scrollTop = el.scrollHeight;
       setShowLatest(false);
     } else setShowLatest(true);
-  }, [messages, sending, activeSessionId, view]);
+  }, [messages, sending, activeSessionId, view, locked]);
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (el) {
       el.style.height = "auto";
       el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
     }
-  }, [draft, view, needsSetup, newThread]);
+  }, [draft, view, needsSetup, newThread, locked]);
   useLayoutEffect(() => {
     if (view !== "chat") {
       headingRef.current?.focus();
@@ -488,8 +492,8 @@ export default function AiChatPanel({
     const previous = isMobile ? document.activeElement : desktopPreviousFocusRef.current;
     const panel = dialogRef.current;
     if (!panel?.contains(document.activeElement)) {
-      const target =
-        !isMobile && apiKey && !loadingSession ? textareaRef.current : panel;
+      const input = textareaRef.current;
+      const target = !isMobile && input && !input.disabled ? input : panel;
       target?.focus({ preventScroll: true });
     }
     return () => {
@@ -504,17 +508,17 @@ export default function AiChatPanel({
   useEffect(() => {
     if (!isOpen) return;
     function keyDown(event) {
+      if (event.target.closest?.("dialog")) return;
       if (!isMobile && !dialogRef.current?.contains(event.target)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        if (view !== "chat") returnToChat();
-        else onClose();
+        goBack();
       }
     }
     document.addEventListener("keydown", keyDown, true);
     return () => document.removeEventListener("keydown", keyDown, true);
-  }, [isOpen, view, onClose, isMobile]);
+  }, [isOpen, view, pickingSource, onClose, isMobile]);
 
   return (
     <div
@@ -525,7 +529,6 @@ export default function AiChatPanel({
         previousActionRef.current = null;
         setView("chat");
         setDeleteTarget(null);
-        setSavedNote("");
       }}
     >
       {isMobile && <MobilePanelGradient />}
@@ -538,12 +541,19 @@ export default function AiChatPanel({
         aria-labelledby={view !== "chat" ? "ai-chat-title" : undefined}
       >
         <header className="ai-chat-header" onMouseDown={onWindowDrag}>
-          {view === "chat" && <IconButton icon="back" label="Back to notes" onClick={onClose} />}
+          {view === "chat" && (
+            <IconButton
+              icon="back"
+              label={pickingSource ? "Back to chat" : "Back to notes"}
+              data-chat-back=""
+              onClick={goBack}
+            />
+          )}
           {view !== "chat" && (
             <>
               <IconButton icon="back" label="Back to chat" onClick={returnToChat} />
               <h1 id="ai-chat-title" ref={headingRef} tabIndex={-1}>
-                {view === "history" ? "Conversations" : view === "connection" ? "Connection" : "Save to note"}
+                {view === "history" ? "Conversations" : "Connection"}
               </h1>
             </>
           )}
@@ -560,7 +570,7 @@ export default function AiChatPanel({
           )}
         </header>
 
-        {view === "chat" && !newThread && (previewSummary || truncated || isPrivate) && (
+        {view === "chat" && !locked && !newThread && (previewSummary || truncated || isPrivate) && (
           <details className="ai-reference">
             <summary>References · {scopeLabel}{isPrivate ? " · Temporary chat" : ""}</summary>
             {previewSummary && <p>{previewSummary}</p>}
@@ -594,7 +604,7 @@ export default function AiChatPanel({
             {error && <p role="alert" className="ai-error">{error}</p>}
             {deleteTarget && (
               <div className="ai-delete-confirm">
-                <p>Delete “{deleteTarget.title || "Untitled chat"}”? Workspace memory is kept.</p>
+                <p>Delete “{sessionTitle(deleteTarget)}”? Workspace memory is kept.</p>
                 <button type="button" className="ai-text-button" onClick={() => setDeleteTarget(null)}>Cancel</button>{" "}
                 <button type="button" className="ai-text-button ai-error" disabled={busy} onClick={() => {
                   onDeleteSession(deleteTarget.session_id);
@@ -618,13 +628,14 @@ export default function AiChatPanel({
                   disabled={busy}
                   aria-current={session.session_id === activeSessionId ? "true" : undefined}
                   onClick={() => {
+                    dismissedPin.current = false;
                     onSelectSession(session.session_id);
                     returnToChat();
                   }}
                 >
-                  <span>{session.title || "Untitled chat"}</span>
-                  <small>{[sessionDate(session.updated_at), session.preview_summary].filter(Boolean).join(" · ")}</small>
-                  {session.last_question && <small>{session.last_question}</small>}
+                  <span>{sessionTitle(session)}</span>
+                  <small>{[sessionDate(session.updated_at), !sessionLocked(session) && session.preview_summary].filter(Boolean).join(" · ")}</small>
+                  {!sessionLocked(session) && session.last_question && <small>{session.last_question}</small>}
                 </button>
                 <details className="ai-menu">
                   <summary aria-label="Conversation actions"><Icon name="more" /></summary>
@@ -638,94 +649,26 @@ export default function AiChatPanel({
               </div>
             ))}
           </div>
-        ) : view === "save" ? (
-          <form className="ai-save-form" onSubmit={saveNote}>
-            <label htmlFor="ai-note-title">Note title</label>
-            <input
-              id="ai-note-title"
-              value={saveTitle}
-              aria-invalid={invalidNoteName.test(saveTitle)}
-              aria-describedby={invalidNoteName.test(saveTitle) ? "ai-note-title-error" : undefined}
-              disabled={savingNote}
-              onChange={(event) => setSaveTitle(event.target.value)}
-            />
-            {invalidNoteName.test(saveTitle) && <p id="ai-note-title-error" className="ai-error">Use a title without slashes or filename punctuation.</p>}
-            <label htmlFor="ai-note-parent">Save under</label>
-            <select
-              id="ai-note-parent"
-              value={saveParent}
-              disabled={savingNote}
-              onChange={(event) => setSaveParent(event.target.value)}
-            >
-              <option value="">Top level</option>
-              {scopeOptions
-                .filter((option) => option.spec.kind === "page")
-                .map((option) => (
-                  <option key={option.spec.page_id} value={option.spec.page_id}>
-                    {option.label}
-                  </option>
-                ))}
-            </select>
-            <div className="ai-save-preview">
-              <ReactMarkdown remarkPlugins={markdownPlugins} components={markdownComponents}>
-                {saveContent}
-              </ReactMarkdown>
-            </div>
-            {saveError && (
-              <p className="ai-error" role="alert">
-                {saveError}
-              </p>
-            )}
-            <button
-              className="ai-solid-button"
-              type="submit"
-              disabled={
-                savingNote ||
-                !saveTitle.trim() ||
-                invalidNoteName.test(saveTitle)
-              }
-            >
-              {savingNote ? "Saving..." : "Save note"}
-            </button>
-          </form>
         ) : (
           <>
-            {newThread && apiKey && (
-              <div className="ai-chat-start">
-                <p>What would you like to ask about?</p>
-                <details className="ai-context-picker">
-                  <summary title={scopeLabel}>Scope: {scopeLabel}</summary>
-                  <div className="ai-compose-context">
-                    <select
-                      id="ai-chat-context"
-                      value={selectedScope || ""}
-                      disabled={busy}
-                      aria-label="Scope"
-                      onChange={(event) => {
-                        event.currentTarget.closest("details").open = false;
-                        newChat(isPrivate, JSON.parse(event.target.value), true);
-                      }}
-                    >
-                      {choices.map((option) => (
-                        <option
-                          key={JSON.stringify(option.spec)}
-                          value={JSON.stringify(option.spec)}
-                        >
-                          {option.label}
-                          {sameAiChatContext(option.spec, openingContextSpec)
-                            ? " (current view)"
-                            : ""}
-                        </option>
-                      ))}
-                    </select>
-                    {truncated && <small>Some notes were trimmed to fit.</small>}
-                  </div>
-                </details>
-              </div>
-            )}
-            {!newThread && (
+            {newThread ? (
+              <ChatSourcePicker
+                phase={sourcePhase}
+                setPhase={setSourcePhase}
+                title={sourceHeading.title}
+                selected={contextSpec}
+                streamNames={streamNames}
+                dualStreamNames={dualStreamNames}
+                renderPagePicker={renderPagePicker}
+                busy={busy}
+                truncated={!locked && truncated}
+                onChange={(source) => newChat(isPrivate, source, true)}
+              />
+            ) : (
               <div
                 className="ai-transcript"
+                inert={lockedHistory ? "" : undefined}
+                aria-hidden={lockedHistory || undefined}
                 ref={transcriptRef}
                 aria-label="Conversation"
                 aria-busy={busy}
@@ -745,7 +688,6 @@ export default function AiChatPanel({
                       index === messages.length - 1 &&
                       message.role === "assistant"
                     }
-                    onSave={previewSave}
                     openSource={openSource}
                   />
                 ))}
@@ -758,7 +700,7 @@ export default function AiChatPanel({
                 )}
               </div>
             )}
-            {!newThread && showLatest && (
+            {!newThread && !locked && showLatest && (
               <button
                 className="ai-latest"
                 type="button"
@@ -778,20 +720,26 @@ export default function AiChatPanel({
                     : responseStatus}
               </span>
             </div>
-            {savedNote && (
-              <div className="ai-feedback">
-                <span role="status">Note saved</span>
-                <button className="ai-text-button" type="button" onClick={() => onOpenNote(savedNote)}>Open note</button>
-                <IconButton icon="close" label="Dismiss save confirmation" onClick={() => setSavedNote("")} />
-              </div>
-            )}
-            {error && !canRetry && <p className="ai-feedback ai-error" role="alert">{error}</p>}
-            {responseStatus && !error && <p className="ai-feedback" role="status">{responseStatus}</p>}
-            {apiKey ? (
+            {!lockedHistory && error && !canRetry && <p className="ai-feedback ai-error" role="alert">{error}</p>}
+            {!lockedHistory && responseStatus && !error && <p className="ai-feedback" role="status">{responseStatus}</p>}
+            {lockedHistory ? (
+              <button type="button" className="ai-connect-prompt" onClick={() => requestUnlock("ai-chat")}>
+                Unlock diary
+              </button>
+            ) : apiKey ? (
               <div className="ai-compose-area">
                 <form
                   className="ai-composer"
                   onSubmit={(event) => {
+                    event.preventDefault();
+                    if (busy || needsReload || !model || !draft.trim()) return;
+                    if (locked) {
+                      const form = event.currentTarget;
+                      requestUnlock("ai-chat", () => {
+                        if (form.isConnected) form.requestSubmit();
+                      });
+                      return;
+                    }
                     followRef.current = true;
                     onSubmit(event);
                   }}
@@ -809,10 +757,11 @@ export default function AiChatPanel({
                       sending
                         ? "Draft your next question..."
                         : newThread
-                          ? "Write your first message..."
+                          ? sourceHeading.hint
                           : "Message..."
                     }
-                    disabled={loadingSession}
+                    disabled={loadingSession && !newThread}
+                    readOnly={loadingSession}
                     onChange={(event) => onDraftChange(event.target.value)}
                     onKeyDown={(event) => {
                       if (
@@ -822,10 +771,7 @@ export default function AiChatPanel({
                         !isMobile
                       ) {
                         event.preventDefault();
-                        if (!sending) {
-                          followRef.current = true;
-                          onSubmit(event);
-                        }
+                        if (!sending) event.currentTarget.form.requestSubmit();
                       }
                     }}
                   />
@@ -907,6 +853,9 @@ export default function AiChatPanel({
               </button>
             )}
           </>
+        )}
+        {isOpen && locked && pinRequest && (
+          <ChatPinDialog privacy={diaryPrivacy} request={pinRequest} onCancel={cancelChatPin} />
         )}
       </aside>
     </div>

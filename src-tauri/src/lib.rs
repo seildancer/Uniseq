@@ -376,6 +376,7 @@ struct AiChatSessionDto {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 struct AiChatSessionSummaryDto {
+    context_spec: AiChatContextSpecDto,
     session_id: String,
     title: String,
     created_at: String,
@@ -429,6 +430,7 @@ impl AiChatSessionDto {
 impl From<PersistedAiChatSession> for AiChatSessionSummaryDto {
     fn from(value: PersistedAiChatSession) -> Self {
         Self {
+            context_spec: value.context_spec,
             session_id: value.session_id,
             title: value.title,
             created_at: value.created_at,
@@ -974,21 +976,6 @@ impl WorkspaceController {
             .apply_page_create_with_paths(PageCreate { page_id })
             .map_err(ErrorDto::from)?;
         self.notify_local_write(paths);
-        Ok(())
-    }
-
-    fn save_ai_chat_note(&self, page_id: String, text: String) -> CommandResult<()> {
-        self.create_page(page_id.clone())?;
-        let revision = self.page_content(page_id.clone())?.revision;
-        self.write_page_content(
-            page_id,
-            text,
-            Some(FileFingerprintInputDto {
-                len_bytes: revision.len_bytes,
-                content_hash: revision.content_hash,
-            }),
-            sync::LocalWriteKind::WorkspaceChange,
-        )?;
         Ok(())
     }
 
@@ -2964,16 +2951,6 @@ fn create_page(state: State<'_, AppState>, page_id: String) -> CommandResult<()>
 }
 
 #[tauri::command]
-fn save_ai_chat_note(
-    state: State<'_, AppState>,
-    page_id: String,
-    text: String,
-) -> CommandResult<()> {
-    let controller = state.controller.lock().unwrap();
-    controller.save_ai_chat_note(page_id, text)
-}
-
-#[tauri::command]
 fn rename_page(
     state: State<'_, AppState>,
     app: AppHandle,
@@ -3308,7 +3285,6 @@ pub fn run() {
             ai_chat,
             stop_ai_chat,
             ai_sources::resolve_ai_source,
-            save_ai_chat_note,
             sync_conflict_detail,
             resolve_sync_conflict,
             all_pages,
@@ -4699,42 +4675,6 @@ mod tests {
         configure("https://sync.example.com/other-account", "different");
         assert_eq!(sync::read_sync_state(&root).unwrap(), sync::SyncState::default());
         assert_eq!(fs::read_to_string(root.join("pages/A.md")).unwrap(), "keep this note");
-        controller.close_workspace();
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn saving_ai_answer_creates_a_subtopic_without_overwriting_existing_notes() {
-        let root = unique_temp_dir("uniseq-app-ai-save-note");
-        write_workspace_file(&root, "pages/Research.md", "Original topic");
-        let mut controller = WorkspaceController::default();
-        controller
-            .open_workspace(root.to_string_lossy().to_string())
-            .unwrap();
-        let page_id = "pages:Research/Findings".to_owned();
-        controller
-            .save_ai_chat_note(
-                page_id.clone(),
-                "## Findings\n\nA useful answer.".to_owned(),
-            )
-            .unwrap();
-        assert_eq!(
-            controller.page_content(page_id.clone()).unwrap().text,
-            "## Findings\n\nA useful answer."
-        );
-        assert!(
-            controller
-                .save_ai_chat_note(page_id.clone(), "Overwrite".to_owned())
-                .is_err()
-        );
-        assert_eq!(
-            controller.page_content(page_id).unwrap().text,
-            "## Findings\n\nA useful answer."
-        );
-        assert_eq!(
-            fs::read_to_string(root.join("pages/Research.md")).unwrap(),
-            "Original topic"
-        );
         controller.close_workspace();
         fs::remove_dir_all(root).unwrap();
     }
