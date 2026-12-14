@@ -59,19 +59,50 @@ test("three Enters give the empty draft the same card and gap as a written note"
   }
 });
 
-test("cards group child bullets and keep prose paragraphs together", () => {
+test("sibling and nested bullets share one card before a prose card", () => {
   const { doc } = EditorState.create({ doc: "- a\n  - b\n- c\ntext\n\nmore" });
-  const cards = thoughtCardLines(doc, [
+  const spans = [
     { from: 0, to: 10 }, { from: 4, to: 10 }, { from: 10, to: 14 },
     { from: 14, to: doc.length },
-  ]);
+  ];
+  const cards = thoughtCardLines(doc, spans);
   const classes = [];
   cards.between(0, doc.length, (_, __, line) => classes.push(line.spec.class));
   assert.deepEqual(classes, [
-    "thought-card thought-start", "thought-card thought-end",
-    "thought-card thought-start thought-end thought-gap",
+    "thought-card thought-start", "thought-card", "thought-card thought-end",
     "thought-card thought-start thought-gap", "thought-card", "thought-card thought-end",
   ]);
+  assert.equal(activeMarkdownBlock(spans, 8, doc.length), spans[1]);
+  assert.equal(activeMarkdownBlock(spans, 12, doc.length), spans[2]);
+});
+
+test("prose and its three-Enter splits separate bullet runs, including an empty new item", () => {
+  const { doc } = EditorState.create({ doc: "앞\n- 하나\n- 둘\n중간\n\n\n다음\n\t- 셋\n\n- " });
+  const cards = thoughtCardLines(doc, [1, 2, 3, 4, 7, 8, 10].map(n => ({
+    from: doc.line(n).from, to: doc.line(n).to,
+  })));
+  const classes = [];
+  cards.between(0, doc.length, (_, __, line) => classes.push(line.spec.class));
+  assert.deepEqual(classes, [
+    "thought-card thought-start thought-end",
+    "thought-card thought-start thought-gap", "thought-card thought-end",
+    "thought-card thought-start thought-end thought-gap",
+    "thought-separator", "thought-separator",
+    "thought-card thought-start thought-end",
+    "thought-card thought-start thought-gap", "thought-card", "thought-card thought-end",
+  ]);
+});
+
+test("a thematic break between bullets remains a separate plaintext card", () => {
+  const { doc } = EditorState.create({ doc: "- first\n- - -\n- second\n-" });
+  const cards = thoughtCardLines(doc, [1, 2, 3, 4].map(n => ({
+    from: doc.line(n).from, to: doc.line(n).to,
+  })));
+  const starts = [];
+  cards.between(0, doc.length, (from, _, line) => {
+    if (line.spec.class.includes("thought-start")) starts.push(doc.lineAt(from).number);
+  });
+  assert.deepEqual(starts, [1, 2, 3]);
 });
 
 function editor(doc) {

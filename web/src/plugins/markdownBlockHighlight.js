@@ -38,22 +38,48 @@ export function activeMarkdownBlock(spans, position, length, atLineEnd = false) 
 
 const cardsEnabled = Facet.define({ combine: values => values.includes(true) });
 
-export function thoughtCardLines(doc, spans) {
-  if (!doc.length) {
-    return Decoration.set([Decoration.line({ class: "thought-card thought-start thought-end thought-empty" }).range(0)]);
-  }
-  const lines = [];
+function isBullet(text) {
+  // Match the outliner marker in core/parser.rs, excluding thematic breaks.
+  return /^[ \t]*-(?:[ \t]|$)/.test(text) && !/^[ \t]*-(?:[ \t]*-){2,}[ \t]*$/.test(text);
+}
+
+function thoughtCardRanges(doc, spans) {
+  const cards = [];
   let end = -1;
-  let previous = 0;
   for (const { from, to } of spans) {
     // Parent spans precede and contain all their descendants.
     // The parser also emits an empty draft at EOF after the third Enter.
     const isDraft = from === to && to === doc.length;
     if (from < end || (to <= from && !isDraft)) continue;
     end = to;
-    const first = doc.lineAt(from).number;
-    let last = isDraft ? first : doc.lineAt(to - 1).number;
-    if (first <= previous) continue;
+    const line = doc.lineAt(from);
+    const previous = cards.at(-1);
+    if (previous && line.number <= previous.last) continue;
+    const last = isDraft ? line.number : doc.lineAt(to - 1).number;
+    const bullet = isBullet(line.text);
+    // Only merge the visual ranges. Each item keeps its own editable span.
+    if (bullet && previous?.bullet) {
+      previous.last = last;
+    } else {
+      cards.push({ first: line.number, last, bullet });
+    }
+  }
+  // CodeMirror lays out a line after a final newline. Keep trailing blank
+  // lines inside the last card so its edge aligns with the opposite pane.
+  const final = cards.at(-1);
+  if (final && final.last < doc.lines && !doc.sliceString(doc.line(final.last).to).trim()) {
+    final.last = doc.lines;
+  }
+  return cards;
+}
+
+export function thoughtCardLines(doc, spans) {
+  if (!doc.length) {
+    return Decoration.set([Decoration.line({ class: "thought-card thought-start thought-end thought-empty" }).range(0)]);
+  }
+  const lines = [];
+  let previous = 0;
+  for (const { first, last } of thoughtCardRanges(doc, spans)) {
     if (previous && first > previous + 1 && !doc.sliceString(doc.line(previous).to, doc.line(first).from).trim()) {
       const separator = Decoration.line({
         class: "thought-separator",
@@ -62,12 +88,6 @@ export function thoughtCardLines(doc, spans) {
       for (let n = previous + 1; n < first; n++) {
         lines.push(separator.range(doc.line(n).from));
       }
-    }
-    // CodeMirror lays out a line after a final newline. Keep trailing blank
-    // lines inside the last card so its edge aligns with the opposite pane.
-    if (last < doc.lines && to >= spans[spans.length - 1].to
-      && !doc.sliceString(doc.line(last).to).trim()) {
-      last = doc.lines;
     }
     for (let n = first; n <= last; n++) {
       let cls = "thought-card";

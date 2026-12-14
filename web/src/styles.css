@@ -3636,12 +3636,13 @@ code {
   background-color: var(--active-block-bg);
 }
 
-.markdown-editor .markdown-block-active:not(.markdown-block-active + .markdown-block-active) {
+/* Stream cards round only the outer edges, even when a single bullet is active. */
+.markdown-editor .markdown-block-active:not(.thought-card, .markdown-block-active + .markdown-block-active) {
   border-top-left-radius: 6px;
   border-top-right-radius: 6px;
 }
 
-.markdown-editor .markdown-block-active:not(:has(+ .markdown-block-active)) {
+.markdown-editor .markdown-block-active:not(.thought-card, :has(+ .markdown-block-active)) {
   border-bottom-left-radius: 6px;
   border-bottom-right-radius: 6px;
 }
