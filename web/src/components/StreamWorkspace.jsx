@@ -6,6 +6,7 @@ import StreamView from "./StreamView.jsx";
 import Scratchpad from "./Scratchpad.jsx";
 import DiaryPinControl from "./DiaryPinControl.jsx";
 import { areArraysEqual } from "../utils/arrays.js";
+import { todayDateName } from "../utils/streamDates.js";
 import {
   isDiaryStream,
   PRIMARY_STREAM_NAMES,
@@ -59,6 +60,7 @@ export default function StreamWorkspace({
   const suppressStreamClickRef = useRef(false);
   const [isCreating, setIsCreating] = useState(false);
   const [calendarExpanded, setCalendarExpanded] = useState(false);
+  const [today, setToday] = useState(todayDateName);
   const [draftName, setDraftName] = useState("");
   const [streamMenuOpenFor, setStreamMenuOpenFor] = useState(null);
   const [deleteConfirmStream, setDeleteConfirmStream] = useState(null);
@@ -66,6 +68,25 @@ export default function StreamWorkspace({
   const isDual = streamSelection?.kind === "stream_dual";
   const hasScratchpad = isDual || PRIMARY_STREAM_NAMES.includes(streamSelection?.streamName);
   const wideTabs = autoHideToolbar && isDual && dualStreamNames.length > 1;
+
+  useEffect(() => {
+    let timer;
+    function updateToday() {
+      clearTimeout(timer);
+      const midnight = new Date().setHours(24, 0, 0, 0);
+      setToday(todayDateName());
+      timer = setTimeout(updateToday, midnight - Date.now());
+    }
+
+    updateToday();
+    document.addEventListener("visibilitychange", updateToday);
+    window.addEventListener("focus", updateToday);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", updateToday);
+      window.removeEventListener("focus", updateToday);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -390,6 +411,7 @@ export default function StreamWorkspace({
 
   const calendar = (
     <SidebarCalendar
+      today={today}
       selectedDate={selectedStreamDate}
       streamPagesByDate={streamPagesByDate}
       onSelectDate={handleCalendarSelect}
@@ -647,6 +669,7 @@ export default function StreamWorkspace({
               <StreamView
                 isMobile={isMobile}
                 autoHideToolbar={wideTabs && sidebarCollapsed && !editorInert}
+                today={today}
                 selectedDate={selectedStreamDate}
                 streamNames={isDual ? dualStreamNames : [streamSelection.streamName]}
                 streamPagesByDate={streamPagesByDate}

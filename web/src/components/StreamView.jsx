@@ -4,10 +4,11 @@ import StreamSingleEditor from "./StreamSingleEditor";
 import DiaryPrivacyEditor from "./DiaryPrivacyEditor.jsx";
 import { useLazyStreamDateRange } from "../hooks/useLazyStreamDateRange.js";
 import { useStreamToolbar } from "../hooks/useStreamToolbar.js";
-import { compareDateNames, formatDateLabel, maxDateName, todayDateName } from "../utils/streamDates.js";
+import { formatDateLabel } from "../utils/streamDates.js";
 import {
-  dateHasAnyStreamContent,
+  buildVisibleStreamDates,
   isDiaryStream,
+  streamDateVisibility,
   streamPageExists,
   streamPageId,
 } from "../utils/streamWorkspace.js";
@@ -19,6 +20,7 @@ function preferredScrollBehavior() {
 export default function StreamView({
   isMobile = false,
   autoHideToolbar = false,
+  today,
   selectedDate,
   streamNames,
   streamPagesByDate,
@@ -44,64 +46,21 @@ export default function StreamView({
   const [readyEditors, setReadyEditors] = useState(() => new Set());
   const dayRefs = useRef(new Map());
   const editorFocusRefs = useRef(new Map());
-  const nonEmptyDateNames = useMemo(() => (
-    Array.from(streamPagesByDate.keys())
-      .filter((dateName) => dateHasAnyStreamContent(streamPagesByDate, dateName, streamNames))
-      .sort((leftDateName, rightDateName) => leftDateName.localeCompare(rightDateName))
-  ), [streamNames, streamPagesByDate]);
-  const earliestVisibleDateName = useMemo(() => {
-    if (!hideEmptyDates) {
-      return null;
-    }
-
-    const earliestNonEmptyDateName = nonEmptyDateNames[0] ?? null;
-    if (!earliestNonEmptyDateName) {
-      return selectedDate;
-    }
-    if (!selectedDate) {
-      return earliestNonEmptyDateName;
-    }
-    return compareDateNames(selectedDate, earliestNonEmptyDateName) < 0
-      ? selectedDate
-      : earliestNonEmptyDateName;
-  }, [hideEmptyDates, nonEmptyDateNames, selectedDate]);
-  const latestVisibleDateName = useMemo(() => {
-    if (!hideEmptyDates) {
-      return maxDateName([todayDateName(), selectedDate, ...streamPagesByDate.keys()], selectedDate);
-    }
-
-    const latestNonEmptyDateName = nonEmptyDateNames[nonEmptyDateNames.length - 1] ?? null;
-    if (!latestNonEmptyDateName) {
-      return selectedDate;
-    }
-    if (!selectedDate) {
-      return latestNonEmptyDateName;
-    }
-    return compareDateNames(selectedDate, latestNonEmptyDateName) > 0
-      ? selectedDate
-      : latestNonEmptyDateName;
-  }, [hideEmptyDates, nonEmptyDateNames, selectedDate, streamPagesByDate]);
-  const latestDateName = useMemo(
-    () => latestVisibleDateName,
-    [latestVisibleDateName],
+  const { earliestDateName, latestDateName, includedDates } = useMemo(
+    () => streamDateVisibility({ selectedDate, today, streamPagesByDate, streamNames, hideEmptyDates }),
+    [selectedDate, today, streamPagesByDate, streamNames, hideEmptyDates],
   );
   const { visibleDates: lazyVisibleDates } = useLazyStreamDateRange({
     selectedDate,
-    earliestDateName: earliestVisibleDateName,
+    earliestDateName,
     latestDateName,
     scrollContainerRef,
     disabled: Boolean(focusedEditor),
   });
+  const focusedDate = focusedEditor?.dateName;
   const visibleDates = useMemo(
-    () => (
-      hideEmptyDates
-        ? lazyVisibleDates.filter((dateName) => (
-          dateName === selectedDate
-          || dateHasAnyStreamContent(streamPagesByDate, dateName, streamNames)
-        ))
-        : lazyVisibleDates
-    ),
-    [hideEmptyDates, lazyVisibleDates, selectedDate, streamNames, streamPagesByDate],
+    () => buildVisibleStreamDates(lazyVisibleDates, includedDates, today, focusedDate),
+    [lazyVisibleDates, includedDates, today, focusedDate],
   );
   const pendingSelectedScrollRef = useRef(selectedDate);
   const selectedScrollStartedRef = useRef(false);
@@ -176,12 +135,6 @@ export default function StreamView({
   useEffect(() => () => {
     cancelSelectedScrollFrame();
   }, []);
-
-  useEffect(() => {
-    if (focusedEditor && !visibleDates.includes(focusedEditor.dateName)) {
-      setFocusedEditor(null);
-    }
-  }, [focusedEditor, visibleDates]);
 
   useEffect(() => {
     if (focusedEditor && !streamNames.includes(focusedEditor.streamName)) {

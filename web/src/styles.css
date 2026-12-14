@@ -1285,6 +1285,11 @@ h2 {
   background: var(--bg);
 }
 
+/* The primary stream toolbar overlays the top of the scroll area. */
+.editor-panel--stream-primary .editor-panel-scroll::-webkit-scrollbar-track {
+  margin-top: var(--workspace-corner-height);
+}
+
 .sidebar-section-scroll::-webkit-scrollbar-thumb,
 .editor-panel-scroll::-webkit-scrollbar-thumb {
   background: rgba(0, 0, 0, 0.12);
@@ -2861,7 +2866,8 @@ h2 {
 }
 
 .editor-panel {
-  padding: 0 16px 12px;
+  --editor-panel-inset: 16px;
+  padding: 0 var(--editor-panel-inset) 12px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -2878,6 +2884,8 @@ h2 {
 .editor-panel-scroll {
   flex: 1;
   min-height: 0;
+  margin-right: calc(-1 * var(--editor-panel-inset));
+  padding-right: var(--editor-panel-inset);
   overflow-y: auto;
   scroll-padding: 12px 0 12px;
   container-type: size;
@@ -3991,7 +3999,8 @@ code {
   }
 
   .editor-panel {
-    padding: 18px;
+    --editor-panel-inset: 18px;
+    padding: var(--editor-panel-inset);
     flex: 1;
     min-height: 0;
   }

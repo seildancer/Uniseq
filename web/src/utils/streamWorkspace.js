@@ -1,4 +1,5 @@
 import pageLeafName from "./pageLeafName.js";
+import { compareDateNames, maxDateName } from "./streamDates.js";
 
 export const DIARY_STREAM = "diary";
 export const JOURNALS_STREAM = "journals";
@@ -55,6 +56,42 @@ export function dateHasAnyStreamContent(streamPagesByDate, dateName, streamNames
   }
 
   return streamNames.some((streamName) => streamNamesForDate.has(streamName));
+}
+
+export function streamDateVisibility({ selectedDate, today, streamPagesByDate, streamNames, hideEmptyDates }) {
+  if (!hideEmptyDates) {
+    return {
+      earliestDateName: null,
+      latestDateName: maxDateName([today, ...streamPagesByDate.keys()], selectedDate),
+      includedDates: null,
+    };
+  }
+
+  // The lazy range and its filter must agree even when neither day has a note.
+  const includedDates = new Set([today, selectedDate]);
+  for (const dateName of streamPagesByDate.keys()) {
+    if (dateHasAnyStreamContent(streamPagesByDate, dateName, streamNames)) {
+      includedDates.add(dateName);
+    }
+  }
+  let earliestDateName = today;
+  let latestDateName = today;
+  for (const dateName of includedDates) {
+    if (compareDateNames(dateName, earliestDateName) < 0) earliestDateName = dateName;
+    if (compareDateNames(dateName, latestDateName) > 0) latestDateName = dateName;
+  }
+  return { earliestDateName, latestDateName, includedDates };
+}
+
+export function buildVisibleStreamDates(lazyDates, includedDates, today, focusedDate) {
+  const dates = includedDates ? lazyDates.filter((dateName) => includedDates.has(dateName)) : lazyDates;
+  // A distant selection can put today outside the lazy range. At midnight the
+  // same can happen to the date being edited, which must stay mounted until blur.
+  if (dates.includes(today) && (!focusedDate || dates.includes(focusedDate))) return dates;
+  const visible = new Set(dates);
+  visible.add(today);
+  if (focusedDate) visible.add(focusedDate);
+  return [...visible].sort((a, b) => compareDateNames(b, a));
 }
 
 export function dateHasContentForSelection(

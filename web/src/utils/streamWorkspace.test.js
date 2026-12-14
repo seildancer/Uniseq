@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildVisibleStreamDates,
   dateHasAnyStreamContent,
   dateHasContentForSelection,
   isDiaryStream,
@@ -11,6 +12,7 @@ import {
   selectionForPageId,
   EMPTY_STREAM_RELOADS,
   updateStreamReloads,
+  streamDateVisibility,
   streamPageExists,
   streamPageId,
 } from "./streamWorkspace.js";
@@ -87,6 +89,64 @@ test("stream date content checks follow the active stream mode", () => {
     ),
     true,
   );
+});
+
+test("hiding empty dates keeps both today and an empty selection in either date order", () => {
+  const today = "2026_05_14";
+  for (const selectedDate of ["2026_05_10", today, "2026_05_18"]) {
+    const visibility = streamDateVisibility({
+      selectedDate, today, streamPagesByDate: new Map(), streamNames: ["journals"], hideEmptyDates: true,
+    });
+    const dates = [selectedDate, today].sort();
+    assert.equal(visibility.earliestDateName, dates[0]);
+    assert.equal(visibility.latestDateName, dates[1]);
+    assert.deepEqual(visibility.includedDates, new Set(dates));
+  }
+});
+
+test("the empty date filter keeps today alongside content from the displayed streams only", () => {
+  const options = {
+    selectedDate: "2026_05_10",
+    today: "2026_05_14",
+    streamPagesByDate: new Map([
+      ["2026_05_09", new Set(["journals"])],
+      ["2026_05_12", new Set(["work"])],
+      ["2026_05_17", new Set(["diary"])],
+    ]),
+    streamNames: ["journals", "diary"],
+    hideEmptyDates: true,
+  };
+  assert.deepEqual(streamDateVisibility(options), {
+    earliestDateName: "2026_05_09",
+    latestDateName: "2026_05_17",
+    includedDates: new Set(["2026_05_09", "2026_05_10", "2026_05_14", "2026_05_17"]),
+  });
+  assert.deepEqual(streamDateVisibility({ ...options, streamNames: ["journals"] }), {
+    earliestDateName: "2026_05_09",
+    latestDateName: "2026_05_14",
+    includedDates: new Set(["2026_05_09", "2026_05_10", "2026_05_14"]),
+  });
+  assert.deepEqual(streamDateVisibility({ ...options, hideEmptyDates: false }), {
+    earliestDateName: null,
+    latestDateName: "2026_05_17",
+    includedDates: null,
+  });
+});
+
+test("today stays in date order even outside the loaded range, with either toggle setting", () => {
+  const range = ["2026_05_03", "2026_05_02", "2026_05_01"];
+  for (const today of ["2026_04_01", "2026_05_02", "2026_06_01"]) {
+    const included = new Set([today, "2026_05_01"]);
+    assert.deepEqual(buildVisibleStreamDates(range, included, today), [...included].sort().reverse());
+    assert.deepEqual(buildVisibleStreamDates(range, null, today), [...new Set([...range, today])].sort().reverse());
+  }
+});
+
+test("a midnight rollover keeps the focused empty editor until blur", () => {
+  const range = ["2026_05_15", "2026_05_14", "2026_05_13"];
+  const included = new Set(["2026_05_15", "2026_05_13"]);
+  assert.deepEqual(buildVisibleStreamDates(range, included, "2026_05_15", "2026_05_14"), range);
+  assert.deepEqual(buildVisibleStreamDates(range, included, "2026_05_15"), ["2026_05_15", "2026_05_13"]);
 });
 
 test("selectionForPageId routes stream-backed pages to their stream/date selection", () => {

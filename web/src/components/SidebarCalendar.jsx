@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { monthFromDateName, todayDateName, yearFromDateName } from "../utils/streamDates.js";
+import { monthFromDateName, yearFromDateName } from "../utils/streamDates.js";
 import { DIARY_STREAM, hasExtraStreams, JOURNALS_STREAM, PRIMARY_STREAM_NAMES } from "../utils/streamWorkspace.js";
 
 const MONTH_NAMES = [
@@ -47,7 +47,7 @@ function buildCalendarDays(year, month) {
   return days;
 }
 
-export default function SidebarCalendar({ selectedDate, streamPagesByDate, onSelectDate }) {
+export default function SidebarCalendar({ today, selectedDate, streamPagesByDate, onSelectDate }) {
   const [viewYear, setViewYear] = useState(() => {
     if (selectedDate && selectedDate.length >= 7) {
       return yearFromDateName(selectedDate);
@@ -70,7 +70,6 @@ export default function SidebarCalendar({ selectedDate, streamPagesByDate, onSel
   }, [selectedDate]);
 
   const days = buildCalendarDays(viewYear, viewMonth);
-  const today = todayDateName();
 
   function navigateMonth(delta) {
     let nextMonth = viewMonth + delta;
