@@ -22,13 +22,13 @@ Jot down reminders in the Scratchpad and tag related journal notes with `#tag`s.
 
 ### Pages and linked references
 
-Open **Handoffs** to see the three tagged passages under **Linked references**. The release notes bullet includes its nested example. The separate note about Friday’s demo stays in the journal.
+Open a **page** to see the three tagged passages under **Linked references**. The release notes bullet includes its nested example. The separate note about Friday’s demo stays in the journal.
 
 ![Handoffs checklist above three linked journal passages, including a before-and-after example for Support](promo/pages.png)
 
 ### AI Chat
 
-Choose a page or stream to set the scope of your chat. Here, AI Chat draws on the **Handoffs** checklist, two subpages, and three linked journal passages to suggest what’s missing.
+Choose a page or stream to set the scope of your chat. The stream(s) or the **page**, subpages, and all linked references becomes the context for your chat with AI.
 
 ![AI Chat showing “Let’s talk about Handoffs” and the question “Based on my linked journal entries, what’s missing from this checklist?”](promo/aichat.png)
 
