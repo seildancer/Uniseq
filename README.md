@@ -16,22 +16,28 @@
 
 ### Streams
 
-Use a journal for quick notes about your work, ideas, or hobbies, and a diary for personal reflections. In this work journal, `#Handoffs` marks what helped when sharing work across teams. Jot down follow-ups in the Scratchpad above the dated entries.
+Jot down reminders in the Scratchpad and tag related journal notes with `#Handoffs`. Your diary stays blurred until you unlock it.
 
-![Scratchpad with two follow-up notes above a tagged work journal and blurred diary entries](promo/streams.png)
+![Scratchpad above three journal entries tagged #Handoffs and a column of blurred diary entries](promo/streams.png)
 
 ### Pages and linked references
 
-Open the Handoffs page to see tagged snippets from different days under Linked references. The release-notes bullet brings along its nested detail about what made the handoff clearer.
+Open **Handoffs** to see the three tagged passages under **Linked references**. The release notes bullet includes its nested example. The separate note about Friday’s demo stays in the journal.
 
-![Handoffs page with three linked journal snippets, including a bullet with its child](promo/pages.png)
+![Handoffs checklist above three linked journal passages, including a before-and-after example for Support](promo/pages.png)
 
-### Supporting features
+### AI Chat
 
-| Workspace search | Sync setup | AI Chat setup |
-| --- | --- | --- |
-| [![Workspace search results for release notes across pages and journals](promo/search.png)](promo/search.png) | [![Remote workspace setup with Uniseq Sync and Custom URL options](promo/sync.png)](promo/sync.png) | [![OpenAI connection panel beside the Handoffs page and its linked references](promo/aichat.png)](promo/aichat.png) |
-| Find a journal entry or page by a phrase you remember. | Connect through Uniseq Sync or a custom URL. | Connect OpenAI and open AI Chat beside a note. |
+Choose a page or stream to set the scope of your chat. Here, AI Chat draws on the **Handoffs** checklist, two subpages, and three linked journal passages to suggest what’s missing.
+
+![AI Chat showing “Let’s talk about Handoffs” and the question “Based on my linked journal entries, what’s missing from this checklist?”](promo/aichat.png)
+
+### Search and sync
+
+| Workspace search | Workspace sync |
+| --- | --- |
+| [![Search results for “release notes” across pages and a journal entry](promo/search.png)](promo/search.png) | [![Remote workspace setup with Uniseq Sync and Custom URL options](promo/sync.png)](promo/sync.png) |
+| Find a phrase across pages and streams. | Use Uniseq Sync or a custom URL. |
 
 ## What Uniseq Is
 
