@@ -16,7 +16,7 @@
 
 ### Streams
 
-Jot down reminders in the Scratchpad and tag related journal notes with `#Handoffs`. Your diary stays blurred until you unlock it.
+Jot down reminders in the Scratchpad and tag related journal notes with `#tag`s. Your diary stays blurred until you unlock it.
 
 ![Scratchpad above three journal entries tagged #Handoffs and a column of blurred diary entries](promo/streams.png)
 
