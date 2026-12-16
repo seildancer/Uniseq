@@ -377,14 +377,38 @@ h2 {
 }
 
 .sync-indicator {
+  /* Keep notices and their actions stationary during background checks. */
+  order: -1;
   padding: 4px 8px;
-  color: color-mix(in srgb, var(--muted) 43%, var(--bg));
+  color: color-mix(in srgb, var(--muted) 32%, transparent);
   font-size: 0.8rem;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  /* Do not flash for background checks that finish almost immediately. */
+  transition: opacity 240ms ease 160ms;
 }
 
 .sync-indicator:only-child {
   padding: 0;
+}
+
+.sync-indicator[aria-hidden="true"] {
+  display: none;
+  opacity: 0;
+  transition: opacity 320ms ease, display 320ms allow-discrete;
+}
+
+@starting-style {
+  .sync-indicator {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-indicator,
+  .sync-indicator[aria-hidden="true"] {
+    transition-duration: 0s;
+  }
 }
 
 .sync-conflict-button {
@@ -1090,6 +1114,20 @@ h2 {
 .topbar-menu-item:focus-visible {
   outline: 2px solid rgba(31, 111, 95, 0.42);
   outline-offset: 2px;
+}
+
+.topbar-menu-item--sync:enabled:not(:hover, :focus-visible) {
+  opacity: 0.68;
+}
+
+.topbar-menu-item--sync {
+  transition: opacity 200ms ease, background-color 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topbar-menu-item--sync {
+    transition: none;
+  }
 }
 
 .topbar-menu-divider {

@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 export function SyncProgressOverlay({ store, openingRemote }) {
   const progress = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -35,12 +35,18 @@ export function SyncProgressOverlay({ store, openingRemote }) {
 
 export function WorkspaceSyncIndicator({ store, foregroundSync }) {
   const progress = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  if (!foregroundSync && !progress) return null;
-
   const count = progress?.showCount && progress.total ? `${progress.current} / ${progress.total}` : null;
+  const [lastCount, setLastCount] = useState(count);
+
+  // Progress can clear before the startup sync flag. Preserve the count through fade-out.
+  useEffect(() => {
+    if (progress) setLastCount(count);
+  }, [progress, count]);
+
+  const displayedCount = progress ? count : lastCount;
   return (
-    <span className="sync-indicator" role="status" title={progress?.detail}>
-      {count ? `Syncing ${count}` : "Syncing…"}
+    <span className="sync-indicator" role="status" aria-hidden={!foregroundSync && !progress} title={progress?.detail}>
+      {displayedCount ? `Syncing ${displayedCount}` : "Syncing…"}
     </span>
   );
 }

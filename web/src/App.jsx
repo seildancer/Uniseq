@@ -4456,7 +4456,7 @@ export default function App() {
               Workspace info
             </button>
             <button
-              className="topbar-menu-item"
+              className="topbar-menu-item topbar-menu-item--sync"
               type="button"
               disabled={foregroundSync === "manual"}
               onClick={() => {
